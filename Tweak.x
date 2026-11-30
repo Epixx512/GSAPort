@@ -417,6 +417,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         if ([path isEqualToString:@"/setup/iosbuddy/loginDelegates"]) return YES;
         if ([path isEqualToString:@"/setup/get_account_settings"]) return YES;
         if ([path isEqualToString:@"/setup/authenticate/$APPLE_ID$"]) return YES;
+        if ([path isEqualToString:@"/setup/fmipauthenticate/$APPLE_ID$"]) return YES;
     }
     if ([host isEqualToString:@"profile.ess.apple.com"] && [path isEqualToString:@"/WebObjects/VCProfileService.woa/wa/authenticateUser"]) return YES;
     if ([host isEqualToString:@"profile.gc.apple.com"] && [path isEqualToString:@"/WebObjects/GKProfileService.woa/wa/authenticateUser"]) return YES;
@@ -425,6 +426,18 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
+    if (request.HTTPBodyStream && !request.HTTPBody) {
+        NSMutableURLRequest *req = [request mutableCopy];
+        NSInputStream *stream = request.HTTPBodyStream;
+        NSMutableData *data = [NSMutableData data];
+        [stream open];
+        uint8_t buf[4096];
+        NSInteger size;
+        while ((size = [stream read:buf maxLength:sizeof(buf)]) > 0) [data appendBytes:buf length:size];
+        [stream close];
+        req.HTTPBody = data;
+        return req;
+    }
     return request;
 }
 
@@ -444,6 +457,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     BOOL isFMIPInit = [host hasSuffix:@"fmipmobile.icloud.com"] && [path rangeOfString:@"/fmipservice/device/"].location != NSNotFound && [path hasSuffix:@"/initClient"];
     BOOL isAccountSettingsDirect = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/get_account_settings"];
     BOOL isBrokenAuthenticateURL = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/authenticate/$APPLE_ID$"];
+    BOOL isBrokenFMIPAuthenticateURL = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/fmipauthenticate/$APPLE_ID$"];
     NSLog(@"[GSAPort] url: %@", request.URL.absoluteString);
 
     if (isAccountSettingsDirect) {
@@ -476,7 +490,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     NSString *submittedPassword = nil;
     NSData *originalBody = gunzipData(request.HTTPBody);
 
-    if (isICloudLogin || isFMIPInit || isBrokenAuthenticateURL) {
+    if (isICloudLogin || isFMIPInit || isBrokenAuthenticateURL || isBrokenFMIPAuthenticateURL) {
         NSString *authHeader = [request valueForHTTPHeaderField:@"Authorization"];
         if ([authHeader hasPrefix:@"Basic "]) {
             NSData *decoded = base64_decode([authHeader substringFromIndex:6]);
@@ -828,6 +842,33 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             return;
         }
 
+        if (isBrokenFMIPAuthenticateURL) {
+            NSString *identityFixFMIP = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+            NSMutableURLRequest *authReqFixFMIP = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/fmipauthenticate/%@", username]]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqFixFMIP];
+            [authReqFixFMIP setValue:[NSString stringWithFormat:@"Basic %@", identityFixFMIP] forHTTPHeaderField:@"Authorization"];
+
+            NSURLResponse *responseFixFMIP = nil;
+            NSError *errorFixFMIP = nil;
+            NSData *dataFixFMIP = [NSURLConnection sendSynchronousRequest:authReqFixFMIP returningResponse:&responseFixFMIP error:&errorFixFMIP];
+            NSHTTPURLResponse *httpResponseFixFMIP = (NSHTTPURLResponse *)responseFixFMIP;
+            if (!httpResponseFixFMIP && dataFixFMIP) {
+                httpResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:authReqFixFMIP.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
+
+            if (!dataFixFMIP) {
+                NSHTTPURLResponse *failResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            [self.client URLProtocol:self didReceiveResponse:httpResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:dataFixFMIP];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
         if (isICloudLogin) {
             NSString *identity1 = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
 
@@ -1147,9 +1188,24 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
 
 @end
 
+%group GSAPortSession
+%hook NSURLSession
+
++ (NSURLSession *)sessionWithConfiguration:(NSURLSessionConfiguration *)config {
+    config.protocolClasses = [@[[GSAPortProtocol class]] arrayByAddingObjectsFromArray:config.protocolClasses ?: @[]];
+    return %orig;
+}
+
++ (NSURLSession *)sessionWithConfiguration:(NSURLSessionConfiguration *)config delegate:(id)delegate delegateQueue:(NSOperationQueue *)queue {
+    config.protocolClasses = [@[[GSAPortProtocol class]] arrayByAddingObjectsFromArray:config.protocolClasses ?: @[]];
+    return %orig;
+}
+
+%end
+%end
+
 %ctor {
-    if (kCFCoreFoundationVersionNumber <= 847.27) {
-        NSLog(@"[GSAPort] ctor, loaded into process: %@", [[NSProcessInfo processInfo] processName]);
-        [NSURLProtocol registerClass:[GSAPortProtocol class]];
-    }
+    NSLog(@"[GSAPort] ctor, loaded into process: %@", [[NSProcessInfo processInfo] processName]);
+    [NSURLProtocol registerClass:[GSAPortProtocol class]];
+    if (kCFCoreFoundationVersionNumber > 847.27) %init(GSAPortSession);
 }
