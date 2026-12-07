@@ -8,6 +8,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = GSAPort
 
 GSAPort_FILES = Tweak.x polyfill.x
+include $(THEOS_PROJECT_DIR)/anisettesecret.mk
 GSAPort_CFLAGS = -fobjc-arc -Wno-gcc-compat -I$(THEOS_PROJECT_DIR)/openssl/include -Wno-unused-variable
 GSAPort_CFLAGS += -DANISETTE_SECRET='"$(ANISETTE_SECRET)"'
 GSAPort_LDFLAGS = $(THEOS_PROJECT_DIR)/openssl/lib/libcrypto.a -framework IOKit -framework CFNetwork -lz
