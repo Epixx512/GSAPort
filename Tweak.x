@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+// cause ios 5 gzips its requests, gsaport can't read it otherwise
 static NSData *gunzipData(NSData *data) {
     if (!data || data.length < 2) return data;
     const uint8_t *bytes = data.bytes;
@@ -33,6 +34,7 @@ static NSData *gunzipData(NSData *data) {
     return output;
 }
 
+// this took me a long time to figure out. apple's gateway server on gsa only allows up to 2 requests per connection. if you exceed that you will get a 503.
 static NSData *sendRequestFreshConnection(NSURLRequest *request, NSURLResponse **outResponse, NSError **outError) {
     CFHTTPMessageRef msg = CFHTTPMessageCreateRequest(kCFAllocatorDefault, (__bridge CFStringRef)request.HTTPMethod, (__bridge CFURLRef)request.URL, kCFHTTPVersion1_1);
     for (NSString *key in request.allHTTPHeaderFields) {
@@ -353,8 +355,9 @@ static NSData *base64_decode(NSString *input) {
     return result;
 }
 
+// needs anisette from a server because there is no CoreADI in older versions of ios and algorithm is obfuscated
 static NSDictionary *fetchAnisetteFresh(void) {
-    io_service_t platformExpert = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOPlatformExpertDevice"));
+    io_service_t platformExpert = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOPlatformExpertDevice")); // so my server can keep track of which physical device is assigned which machine identity
     CFStringRef uuidCf = (CFStringRef)IORegistryEntryCreateCFProperty(platformExpert, CFSTR(kIOPlatformUUIDKey), kCFAllocatorDefault, 0);
     NSString *deviceUuid = (__bridge_transfer NSString *)uuidCf;
     IOObjectRelease(platformExpert);
