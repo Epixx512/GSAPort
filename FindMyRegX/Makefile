@@ -8,6 +8,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = FindMyRegX
 
 FindMyRegX_FILES = Tweak.x
-FindMyRegX_CFLAGS = -fobjc-arc -Wno-gcc-compat
+FindMyRegX_CFLAGS = -fobjc-arc
 
 include $(THEOS_MAKE_PATH)/tweak.mk

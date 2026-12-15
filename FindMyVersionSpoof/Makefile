@@ -8,6 +8,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = FindMyVersionSpoof
 
 FindMyVersionSpoof_FILES = Tweak.x
-FindMyVersionSpoof_CFLAGS = -fobjc-arc -Wno-gcc-compat
+FindMyVersionSpoof_CFLAGS = -fobjc-arc
 
 include $(THEOS_MAKE_PATH)/tweak.mk
