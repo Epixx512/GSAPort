@@ -612,6 +612,19 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     BOOL isGC = [host isEqualToString:@"profile.gc.apple.com"] && [path isEqualToString:@"/WebObjects/GKProfileService.woa/wa/authenticateUser"];
     BOOL isFMIPInit = [host hasSuffix:@"fmipmobile.icloud.com"] && [path rangeOfString:@"/fmipservice/device/"].location != NSNotFound && [path hasSuffix:@"/initClient"];
     BOOL isAccountSettingsDirect = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/get_account_settings"];
+    BOOL accountSettingsHasPlaintextCreds = NO; // to patch the verify your account shit on ios 7 because it likes to send plaintext credentials to get_account_settings
+    if (isAccountSettingsDirect && !accountSettingsHasPlaintextCreds) {
+        NSString *asAuthHeader = [request valueForHTTPHeaderField:@"Authorization"];
+        if ([asAuthHeader hasPrefix:@"Basic "]) {
+            NSData *asDecoded = base64_decode([asAuthHeader substringFromIndex:6]);
+            NSString *asDecodedStr = [[NSString alloc] initWithData:asDecoded encoding:NSUTF8StringEncoding];
+            NSRange asColonRange = [asDecodedStr rangeOfString:@":"];
+            if (asColonRange.location != NSNotFound) {
+                NSString *asUsername = [asDecodedStr substringToIndex:asColonRange.location];
+                if ([asUsername rangeOfString:@"@"].location != NSNotFound) accountSettingsHasPlaintextCreds = YES;
+            }
+        }
+    }
     BOOL isBrokenAuthenticateURL = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/authenticate/$APPLE_ID$"];
     BOOL isBrokenFMIPAuthenticateURL = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/fmipauthenticate/$APPLE_ID$"];
     NSLog(@"[GSAPort] url: %@", request.URL.absoluteString);
@@ -646,7 +659,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     NSString *submittedPassword = nil;
     NSData *originalBody = gunzipData(request.HTTPBody);
 
-    if (isICloudLogin || isFMIPInit || isBrokenAuthenticateURL || isBrokenFMIPAuthenticateURL) {
+    if (isICloudLogin || isFMIPInit || isBrokenAuthenticateURL || isBrokenFMIPAuthenticateURL || accountSettingsHasPlaintextCreds) {
         NSString *authHeader = [request valueForHTTPHeaderField:@"Authorization"];
         if ([authHeader hasPrefix:@"Basic "]) {
             NSData *decoded = base64_decode([authHeader substringFromIndex:6]);
@@ -1058,7 +1071,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             return;
         }
 
-        if (isICloudLogin) {
+        if (isICloudLogin || accountSettingsHasPlaintextCreds) {
             NSString *identity1 = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
 
             NSMutableURLRequest *authReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
