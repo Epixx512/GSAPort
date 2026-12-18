@@ -1,5 +1,5 @@
 TARGET := iphone:clang:7.0:5.0
-INSTALL_TARGET_PROCESSES = Preferences accountsd gamed FindMyiPhone FindMyFriends imagent AppleIDAuthAgent
+INSTALL_TARGET_PROCESSES = Preferences accountsd gamed FindMyiPhone FindMyFriends imagent AppleIDAuthAgent SpringBoard
 ARCHS = armv7 armv7s arm64
 
 
