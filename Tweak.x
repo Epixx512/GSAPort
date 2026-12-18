@@ -717,659 +717,663 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         return;
     }
 
-    NSString *realPassword = submittedPassword;
-    NSDictionary *cpd = fetchAnisetteFresh();
-    if (!cpd) {
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    struct SRPUser *usr = srp_user_new([username UTF8String], (const unsigned char *)"", 0);
-    const unsigned char *bytesA = NULL;
-    int lenA = 0;
-    srp_user_start_authentication(usr, &bytesA, &lenA);
-    NSData *aData = [NSData dataWithBytes:bytesA length:lenA];
-
-    NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init"}];
-    initInner[@"cpd"] = cpd;
-    NSData *initPlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": initInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-    NSMutableURLRequest *initReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
-    [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:initReq];
-    initReq.HTTPMethod = @"POST";
-    initReq.HTTPBody = initPlistData;
-    [initReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-    [initReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-    [initReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
-    [initReq setValue:cpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-    [initReq setValue:cpd[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
-    [initReq setValue:cpd[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
-    NSLog(@"[GSAPort] making gsa init request");
-    NSURLResponse *initResponse = nil;
-    NSError *initError = nil;
-    NSData *initData = nil;
-    for (int initAttempt = 0; initAttempt < 5; initAttempt++) {
-        initData = sendRequestFreshConnection(initReq, &initResponse, &initError);
-        NSHTTPURLResponse *initHttpResponse = (NSHTTPURLResponse *)initResponse;
-        if (initHttpResponse.statusCode != 503 || initAttempt == 4) break;
-        sleep(7);
-    }
-    NSDictionary *initResp = initData ? [NSPropertyListSerialization propertyListWithData:initData options:0 format:NULL error:nil][@"Response"] : nil;
-
-    if (!initResp || !initResp[@"sp"]) {
-        srp_user_delete(usr);
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    NSData *salt = initResp[@"s"];
-    NSInteger iterations = [initResp[@"i"] integerValue];
-    NSString *protocol = initResp[@"sp"];
-    NSData *bData = initResp[@"B"];
-    NSString *continuation = initResp[@"c"];
-
-    unsigned char shaDigest[CC_SHA256_DIGEST_LENGTH];
-    const char *pwUTF8 = [realPassword UTF8String];
-    CC_SHA256(pwUTF8, (CC_LONG)strlen(pwUTF8), shaDigest);
-    NSData *pInput;
-    if ([protocol isEqualToString:@"s2k_fo"]) {
-        NSMutableString *hex = [NSMutableString string];
-        for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", shaDigest[i]];
-        pInput = [hex dataUsingEncoding:NSUTF8StringEncoding];
-    } else {
-        pInput = [NSData dataWithBytes:shaDigest length:CC_SHA256_DIGEST_LENGTH];
-    }
-    unsigned char derivedKey[32];
-    CCKeyDerivationPBKDF(kCCPBKDF2, pInput.bytes, pInput.length, salt.bytes, salt.length, kCCPRFHmacAlgSHA256, (uint)iterations, derivedKey, sizeof(derivedKey));
-    srp_user_set_password(usr, derivedKey, sizeof(derivedKey));
-
-    const unsigned char *bytesM = NULL;
-    int lenM = 0;
-    srp_user_process_challenge(usr, salt.bytes, (int)salt.length, bData.bytes, (int)bData.length, &bytesM, &lenM);
-    if (!bytesM) {
-        srp_user_delete(usr);
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-    NSData *mData = [NSData dataWithBytes:bytesM length:lenM];
-
-    NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete"}];
-    completeInner[@"cpd"] = cpd;
-    NSData *completePlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": completeInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-    NSDictionary *cpdComplete = cpd;
-    sleep(1);
-
-    NSMutableURLRequest *completeReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
-    [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:completeReq];
-    completeReq.HTTPMethod = @"POST";
-    completeReq.HTTPBody = completePlistData;
-    [completeReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-    [completeReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-    [completeReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
-    [completeReq setValue:cpdComplete[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-    [completeReq setValue:cpdComplete[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
-    [completeReq setValue:cpdComplete[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
-    NSLog(@"[GSAPort] making gsa complete request");
-    NSURLResponse *completeResponse = nil;
-    NSError *completeError = nil;
-    NSData *completeData = nil;
-    for (int completeAttempt = 0; completeAttempt < 5; completeAttempt++) {
-        completeData = sendRequestFreshConnection(completeReq, &completeResponse, &completeError);
-        NSHTTPURLResponse *completeHttpResponse = (NSHTTPURLResponse *)completeResponse;
-        if (completeHttpResponse.statusCode != 503 || completeAttempt == 4) break;
-        sleep(7);
-    }
-    NSDictionary *completeResp = completeData ? [NSPropertyListSerialization propertyListWithData:completeData options:0 format:NULL error:nil][@"Response"] : nil;
-
-    if (!completeResp) {
-        srp_user_delete(usr);
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    NSData *m2Data = completeResp[@"M2"];
-    if (!m2Data) {
-        srp_user_delete(usr);
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-    if (!srp_user_verify_session(usr, m2Data.bytes)) {
-        srp_user_delete(usr);
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    NSData *sessionKey = [NSData dataWithBytes:srp_user_get_session_key(usr) length:CC_SHA256_DIGEST_LENGTH];
-    srp_user_delete(usr);
-
-    unsigned char extraKeyMac[CC_SHA256_DIGEST_LENGTH];
-    unsigned char extraIvMac[CC_SHA256_DIGEST_LENGTH];
-    NSData *keyLabel = [@"extra data key:" dataUsingEncoding:NSUTF8StringEncoding];
-    NSData *ivLabel = [@"extra data iv:" dataUsingEncoding:NSUTF8StringEncoding];
-    CCHmac(kCCHmacAlgSHA256, sessionKey.bytes, sessionKey.length, keyLabel.bytes, keyLabel.length, extraKeyMac);
-    CCHmac(kCCHmacAlgSHA256, sessionKey.bytes, sessionKey.length, ivLabel.bytes, ivLabel.length, extraIvMac);
-
-    NSData *spdEncrypted = completeResp[@"spd"];
-    size_t outLen = 0;
-    NSMutableData *outData = [NSMutableData dataWithLength:spdEncrypted.length + kCCBlockSizeAES128];
-    CCCryptorStatus cryptStatus = CCCrypt(kCCDecrypt, kCCAlgorithmAES128, kCCOptionPKCS7Padding, extraKeyMac, CC_SHA256_DIGEST_LENGTH, extraIvMac, spdEncrypted.bytes, spdEncrypted.length, outData.mutableBytes, outData.length, &outLen);
-    if (cryptStatus != kCCSuccess) {
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-    NSData *rawSpd = [outData subdataWithRange:NSMakeRange(0, outLen)];
-
-    NSMutableData *wrapped = [NSMutableData data];
-    [wrapped appendData:[@"<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">" dataUsingEncoding:NSUTF8StringEncoding]];
-    [wrapped appendData:rawSpd];
-    [wrapped appendData:[@"</plist>" dataUsingEncoding:NSUTF8StringEncoding]];
-    NSDictionary *spd = [NSPropertyListSerialization propertyListWithData:wrapped options:0 format:NULL error:nil];
-
-    if (!spd) {
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    NSLog(@"[GSAPort] decrypted spd");
-    NSDictionary *statusDict = completeResp[@"Status"];
-    NSInteger hsc = [statusDict[@"hsc"] integerValue];
-
-    NSString *au = statusDict[@"au"];
-    if (hsc == 409 || [au isEqualToString:@"trustedDeviceSecondaryAuth"] || [au isEqualToString:@"secondaryAuth"]) {
-        NSLog(@"[GSAPort] verification code required");
-        NSMutableDictionary *pend = [NSMutableDictionary dictionary];
-        NSString *dsid2fa = spd[@"adsid"];
-        NSString *idmsToken2fa = spd[@"GsIdmsToken"];
-        NSString *combined2fa = [NSString stringWithFormat:@"%@:%@", dsid2fa, idmsToken2fa];
-        NSString *identityToken2fa = base64_encode([combined2fa dataUsingEncoding:NSUTF8StringEncoding]);
-
-        NSDictionary *triggerCpd = fetchAnisetteFresh();
-        if (!triggerCpd) {
+    NSOperationQueue *queue = [[NSOperationQueue alloc] init];
+    [queue addOperationWithBlock:^{
+        NSString *realPassword = submittedPassword;
+        NSDictionary *cpd = fetchAnisetteFresh();
+        if (!cpd) {
             NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        NSLog(@"[GSAPort] requesting /auth to check for verification method");
-        NSMutableURLRequest *authCheckReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth"]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authCheckReq];
-        [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-        [authCheckReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
-        [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
-        [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-        [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-        [authCheckReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-        [authCheckReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
-        [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-        if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
-        NSURLResponse *authCheckResponse = nil;
-        NSError *authCheckError = nil;
-        NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
-        NSHTTPURLResponse *authCheckHttp = (NSHTTPURLResponse *)authCheckResponse;
-        NSString *authCookieHeader = authCheckHttp.allHeaderFields[@"Set-Cookie"];
-        NSString *aaCookie = nil;
-        if (authCookieHeader) {
-            NSRegularExpression *cookieExpr = [NSRegularExpression regularExpressionWithPattern:@"aa=([^;,]+)" options:0 error:nil];
-            NSTextCheckingResult *cookieMatch = [cookieExpr firstMatchInString:authCookieHeader options:0 range:NSMakeRange(0, authCookieHeader.length)];
-            if (cookieMatch) aaCookie = [authCookieHeader substringWithRange:[cookieMatch rangeAtIndex:1]];
-        }
-        NSString *authCheckBody = authCheckData ? [[NSString alloc] initWithData:authCheckData encoding:NSUTF8StringEncoding] : nil;
-        NSString *smsMode = nil, *smsPhoneId = nil, *smsNonFTEU = nil; // i wonder what FTEU stands for? first time EU?
-        if (authCheckBody && [authCheckBody rangeOfString:@"Too Many Codes Sent" options:NSCaseInsensitiveSearch].location == NSNotFound && [authCheckBody rangeOfString:@"Verification codes cannot be sent" options:NSCaseInsensitiveSearch].location == NSNotFound) {
-            NSRegularExpression *modeExpr = [NSRegularExpression regularExpressionWithPattern:@"mode=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-            NSTextCheckingResult *modeMatch = [modeExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-            if (modeMatch) smsMode = [authCheckBody substringWithRange:[modeMatch rangeAtIndex:1]];
-            NSRegularExpression *phoneIdExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.id=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-            NSTextCheckingResult *phoneIdMatch = [phoneIdExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-            if (phoneIdMatch) smsPhoneId = [authCheckBody substringWithRange:[phoneIdMatch rangeAtIndex:1]];
-            NSRegularExpression *nonFTEUExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.nonFTEU=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-            NSTextCheckingResult *nonFTEUMatch = [nonFTEUExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-            if (nonFTEUMatch) smsNonFTEU = [authCheckBody substringWithRange:[nonFTEUMatch rangeAtIndex:1]];
-        }
+        struct SRPUser *usr = srp_user_new([username UTF8String], (const unsigned char *)"", 0);
+        const unsigned char *bytesA = NULL;
+        int lenA = 0;
+        srp_user_start_authentication(usr, &bytesA, &lenA);
+        NSData *aData = [NSData dataWithBytes:bytesA length:lenA];
 
-        NSDictionary *emailVerification = nil;
-        if (authCheckBody) {
-            NSRegularExpression *bootArgsExpr = [NSRegularExpression regularExpressionWithPattern:@"class=\"boot_args\">(.*?)</script>" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
-            NSTextCheckingResult *bootArgsMatch = [bootArgsExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-            if (bootArgsMatch) {
-                NSString *bootArgsJSON = [authCheckBody substringWithRange:[bootArgsMatch rangeAtIndex:1]];
-                NSDictionary *bootArgs = [NSJSONSerialization JSONObjectWithData:[bootArgsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-                emailVerification = bootArgs[@"direct"][@"emailVerification"];
-            }
+        NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init"}];
+        initInner[@"cpd"] = cpd;
+        NSData *initPlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": initInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        NSMutableURLRequest *initReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
+        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:initReq];
+        initReq.HTTPMethod = @"POST";
+        initReq.HTTPBody = initPlistData;
+        [initReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+        [initReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+        [initReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+        [initReq setValue:cpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+        [initReq setValue:cpd[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
+        [initReq setValue:cpd[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
+        NSLog(@"[GSAPort] making gsa init request");
+        NSURLResponse *initResponse = nil;
+        NSError *initError = nil;
+        NSData *initData = nil;
+        for (int initAttempt = 0; initAttempt < 5; initAttempt++) {
+            initData = sendRequestFreshConnection(initReq, &initResponse, &initError);
+            NSHTTPURLResponse *initHttpResponse = (NSHTTPURLResponse *)initResponse;
+            if (initHttpResponse.statusCode != 503 || initAttempt == 4) break;
+            sleep(7);
+        }
+        NSDictionary *initResp = initData ? [NSPropertyListSerialization propertyListWithData:initData options:0 format:NULL error:nil][@"Response"] : nil;
+
+        if (!initResp || !initResp[@"sp"]) {
+            srp_user_delete(usr);
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
         }
 
-        pend[@"dsid"] = dsid2fa ?: @"";
-        pend[@"idmsToken"] = idmsToken2fa ?: @"";
+        NSData *salt = initResp[@"s"];
+        NSInteger iterations = [initResp[@"i"] integerValue];
+        NSString *protocol = initResp[@"sp"];
+        NSData *bData = initResp[@"B"];
+        NSString *continuation = initResp[@"c"];
 
-        if (smsPhoneId && [smsMode isEqualToString:@"sms"]) {
-            NSLog(@"[GSAPort] server decided account uses sms verification, sent it");
-            pend[@"method"] = @"sms";
-            pend[@"phoneId"] = smsPhoneId;
-            pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
-        } else if (emailVerification[@"id"]) {
-            NSLog(@"[GSAPort] server decided account uses email verification, sent");
-            pend[@"method"] = @"email";
-            pend[@"emailId"] = emailVerification[@"id"];
-            pend[@"emailAddrId"] = emailVerification[@"emailAddress"][@"id"] ?: @1;
-            pend[@"emailSecCode"] = emailVerification[@"securityCode"] ?: @{};
-            pend[@"emailCookie"] = aaCookie ?: @"";
+        unsigned char shaDigest[CC_SHA256_DIGEST_LENGTH];
+        const char *pwUTF8 = [realPassword UTF8String];
+        CC_SHA256(pwUTF8, (CC_LONG)strlen(pwUTF8), shaDigest);
+        NSData *pInput;
+        if ([protocol isEqualToString:@"s2k_fo"]) {
+            NSMutableString *hex = [NSMutableString string];
+            for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", shaDigest[i]];
+            pInput = [hex dataUsingEncoding:NSUTF8StringEncoding];
         } else {
-            NSLog(@"[GSAPort] server wants to use trusted device verification, so i'm doing that now");
-            NSMutableURLRequest *triggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/trusteddevice"]];
-            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:triggerReq];
-            [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-            [triggerReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
-            [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
-            [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-            [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-            [triggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-            [triggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
-            [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-            if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
-            NSURLResponse *triggerResponse = nil;
-            NSError *triggerError = nil;
-            sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
-            pend[@"method"] = @"trusted";
+            pInput = [NSData dataWithBytes:shaDigest length:CC_SHA256_DIGEST_LENGTH];
         }
+        unsigned char derivedKey[32];
+        CCKeyDerivationPBKDF(kCCPBKDF2, pInput.bytes, pInput.length, salt.bytes, salt.length, kCCPRFHmacAlgSHA256, (uint)iterations, derivedKey, sizeof(derivedKey));
+        srp_user_set_password(usr, derivedKey, sizeof(derivedKey));
 
-        pendingTwoFactorState = pend;
-        notify_post([pend[@"method"] isEqualToString:@"sms"] ? twoFactorPromptSMS : [pend[@"method"] isEqualToString:@"email"] ? twoFactorPromptEmail : twoFactorPromptTrusted);
-
-        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    NSString *pet = spd[@"t"][@"com.apple.gs.idms.pet"][@"token"];
-    NSLog(@"[GSAPort] got PET from spd");
-    NSString *adsid = spd[@"adsid"];
-    NSLog(@"[GSAPort] got adsid from spd");
-
-    if (isBrokenAuthenticateURL) {
-        NSString *identityFix = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
-        NSMutableURLRequest *authReqFix = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqFix];
-        [authReqFix setValue:[NSString stringWithFormat:@"Basic %@", identityFix] forHTTPHeaderField:@"Authorization"];
-
-        NSURLResponse *responseFix = nil;
-        NSError *errorFix = nil;
-        NSData *dataFix = [NSURLConnection sendSynchronousRequest:authReqFix returningResponse:&responseFix error:&errorFix];
-        NSHTTPURLResponse *httpResponseFix = (NSHTTPURLResponse *)responseFix;
-        if (!httpResponseFix && dataFix) {
-            httpResponseFix = [[NSHTTPURLResponse alloc] initWithURL:authReqFix.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        }
-
-        if (!dataFix) {
-            NSHTTPURLResponse *failResponseFix = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponseFix cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        const unsigned char *bytesM = NULL;
+        int lenM = 0;
+        srp_user_process_challenge(usr, salt.bytes, (int)salt.length, bData.bytes, (int)bData.length, &bytesM, &lenM);
+        if (!bytesM) {
+            srp_user_delete(usr);
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
+        NSData *mData = [NSData dataWithBytes:bytesM length:lenM];
 
-        [self.client URLProtocol:self didReceiveResponse:httpResponseFix cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:dataFix];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
+        NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete"}];
+        completeInner[@"cpd"] = cpd;
+        NSData *completePlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": completeInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        NSDictionary *cpdComplete = cpd;
+        sleep(1);
 
-    if (isBrokenFMIPAuthenticateURL) {
-        NSString *identityFixFMIP = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
-        NSMutableURLRequest *authReqFixFMIP = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/fmipauthenticate/%@", username]]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqFixFMIP];
-        [authReqFixFMIP setValue:[NSString stringWithFormat:@"Basic %@", identityFixFMIP] forHTTPHeaderField:@"Authorization"];
-
-        NSURLResponse *responseFixFMIP = nil;
-        NSError *errorFixFMIP = nil;
-        NSData *dataFixFMIP = [NSURLConnection sendSynchronousRequest:authReqFixFMIP returningResponse:&responseFixFMIP error:&errorFixFMIP];
-        NSHTTPURLResponse *httpResponseFixFMIP = (NSHTTPURLResponse *)responseFixFMIP;
-        if (!httpResponseFixFMIP && dataFixFMIP) {
-            httpResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:authReqFixFMIP.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        NSMutableURLRequest *completeReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
+        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:completeReq];
+        completeReq.HTTPMethod = @"POST";
+        completeReq.HTTPBody = completePlistData;
+        [completeReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+        [completeReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+        [completeReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+        [completeReq setValue:cpdComplete[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+        [completeReq setValue:cpdComplete[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
+        [completeReq setValue:cpdComplete[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
+        NSLog(@"[GSAPort] making gsa complete request");
+        NSURLResponse *completeResponse = nil;
+        NSError *completeError = nil;
+        NSData *completeData = nil;
+        for (int completeAttempt = 0; completeAttempt < 5; completeAttempt++) {
+            completeData = sendRequestFreshConnection(completeReq, &completeResponse, &completeError);
+            NSHTTPURLResponse *completeHttpResponse = (NSHTTPURLResponse *)completeResponse;
+            if (completeHttpResponse.statusCode != 503 || completeAttempt == 4) break;
+            sleep(7);
         }
+        NSDictionary *completeResp = completeData ? [NSPropertyListSerialization propertyListWithData:completeData options:0 format:NULL error:nil][@"Response"] : nil;
 
-        if (!dataFixFMIP) {
-            NSHTTPURLResponse *failResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-            [self.client URLProtocolDidFinishLoading:self];
-            return;
-        }
-
-        [self.client URLProtocol:self didReceiveResponse:httpResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:dataFixFMIP];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    if (isICloudLogin) {
-        NSString *identity1 = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
-
-        NSMutableURLRequest *authReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReq];
-        [authReq setValue:[NSString stringWithFormat:@"Basic %@", identity1] forHTTPHeaderField:@"Authorization"];
-
-        NSURLResponse *authResponse = nil;
-        NSError *authError = nil;
-        NSData *authData = [NSURLConnection sendSynchronousRequest:authReq returningResponse:&authResponse error:&authError];
-
-        NSString *dsid = nil;
-        NSString *mmeAuthToken = nil;
-        if (authData) {
-            NSDictionary *parsed = [NSPropertyListSerialization propertyListWithData:authData options:0 format:NULL error:nil];
-            dsid = parsed[@"appleAccountInfo"][@"dsid"];
-            mmeAuthToken = parsed[@"tokens"][@"mmeAuthToken"];
-        }
-
-        if (!dsid || !mmeAuthToken) {
+        if (!completeResp) {
+            srp_user_delete(usr);
             NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        NSString *identity2 = base64_encode([[NSString stringWithFormat:@"%@:%@", dsid, mmeAuthToken] dataUsingEncoding:NSUTF8StringEncoding]);
-
-        NSMutableURLRequest *settingsReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/get_account_settings"]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:settingsReq];
-        settingsReq.HTTPMethod = @"POST";
-        [settingsReq setValue:[NSString stringWithFormat:@"Basic %@", identity2] forHTTPHeaderField:@"Authorization"];
-        [settingsReq setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-        [settingsReq setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
-        [settingsReq setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
-        [settingsReq setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
-        [settingsReq setValue:@"false" forHTTPHeaderField:@"X-Aos-Accept-Tos"];
-        [settingsReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-        [settingsReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-
-        NSURLResponse *settingsResponse = nil;
-        NSError *settingsError = nil;
-        NSData *settingsData = [NSURLConnection sendSynchronousRequest:settingsReq returningResponse:&settingsResponse error:&settingsError];
-        NSHTTPURLResponse *settingsHttp = (NSHTTPURLResponse *)settingsResponse;
-
-        if (!settingsData) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        NSData *m2Data = completeResp[@"M2"];
+        if (!m2Data) {
+            srp_user_delete(usr);
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+        if (!srp_user_verify_session(usr, m2Data.bytes)) {
+            srp_user_delete(usr);
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        [self.client URLProtocol:self didReceiveResponse:settingsHttp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:settingsData];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
+        NSData *sessionKey = [NSData dataWithBytes:srp_user_get_session_key(usr) length:CC_SHA256_DIGEST_LENGTH];
+        srp_user_delete(usr);
 
-    if (isLoginDelegates) {
-        NSMutableDictionary *substitutedDict = [[NSPropertyListSerialization propertyListWithData:originalBody options:0 format:NULL error:nil] mutableCopy];
-        substitutedDict[@"apple-id"] = adsid;
-        substitutedDict[@"password"] = pet;
-        NSData *substituted = [NSPropertyListSerialization dataWithPropertyList:substitutedDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        unsigned char extraKeyMac[CC_SHA256_DIGEST_LENGTH];
+        unsigned char extraIvMac[CC_SHA256_DIGEST_LENGTH];
+        NSData *keyLabel = [@"extra data key:" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *ivLabel = [@"extra data iv:" dataUsingEncoding:NSUTF8StringEncoding];
+        CCHmac(kCCHmacAlgSHA256, sessionKey.bytes, sessionKey.length, keyLabel.bytes, keyLabel.length, extraKeyMac);
+        CCHmac(kCCHmacAlgSHA256, sessionKey.bytes, sessionKey.length, ivLabel.bytes, ivLabel.length, extraIvMac);
 
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/iosbuddy/loginDelegates"]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
-        req.HTTPMethod = @"POST";
-        req.HTTPBody = substituted;
-        [req setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-        [req setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-        [req setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
-        [req setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
-        [req setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
-        [req setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-        [req setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-
-        NSURLResponse *response = nil;
-        NSError *error = nil;
-        NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
-        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-        if (!httpResponse && data) {
-            httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        NSData *spdEncrypted = completeResp[@"spd"];
+        size_t outLen = 0;
+        NSMutableData *outData = [NSMutableData dataWithLength:spdEncrypted.length + kCCBlockSizeAES128];
+        CCCryptorStatus cryptStatus = CCCrypt(kCCDecrypt, kCCAlgorithmAES128, kCCOptionPKCS7Padding, extraKeyMac, CC_SHA256_DIGEST_LENGTH, extraIvMac, spdEncrypted.bytes, spdEncrypted.length, outData.mutableBytes, outData.length, &outLen);
+        if (cryptStatus != kCCSuccess) {
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
         }
+        NSData *rawSpd = [outData subdataWithRange:NSMakeRange(0, outLen)];
 
-        if (!data) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        NSMutableData *wrapped = [NSMutableData data];
+        [wrapped appendData:[@"<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">" dataUsingEncoding:NSUTF8StringEncoding]];
+        [wrapped appendData:rawSpd];
+        [wrapped appendData:[@"</plist>" dataUsingEncoding:NSUTF8StringEncoding]];
+        NSDictionary *spd = [NSPropertyListSerialization propertyListWithData:wrapped options:0 format:NULL error:nil];
+
+        if (!spd) {
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        NSMutableDictionary *delegatesRespDict = [[NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] mutableCopy];
-        NSDictionary *delegatesDict = delegatesRespDict[@"delegates"];
-        NSDictionary *mobilemeDict = [delegatesDict isKindOfClass:[NSDictionary class]] ? delegatesDict[@"com.apple.mobileme"] : nil;
-        BOOL mobilemeHasTokens = [mobilemeDict isKindOfClass:[NSDictionary class]] && [mobilemeDict[@"tokens"] isKindOfClass:[NSDictionary class]];
+        NSLog(@"[GSAPort] decrypted spd");
+        NSDictionary *statusDict = completeResp[@"Status"];
+        NSInteger hsc = [statusDict[@"hsc"] integerValue];
 
-        if (mobilemeHasTokens) {
-            NSString *identityAuthLD = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
-            NSMutableURLRequest *authReqLD = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
-            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqLD];
-            [authReqLD setValue:[NSString stringWithFormat:@"Basic %@", identityAuthLD] forHTTPHeaderField:@"Authorization"];
+        NSString *au = statusDict[@"au"];
+        if (hsc == 409 || [au isEqualToString:@"trustedDeviceSecondaryAuth"] || [au isEqualToString:@"secondaryAuth"]) {
+            NSLog(@"[GSAPort] verification code required");
+            NSMutableDictionary *pend = [NSMutableDictionary dictionary];
+            NSString *dsid2fa = spd[@"adsid"];
+            NSString *idmsToken2fa = spd[@"GsIdmsToken"];
+            NSString *combined2fa = [NSString stringWithFormat:@"%@:%@", dsid2fa, idmsToken2fa];
+            NSString *identityToken2fa = base64_encode([combined2fa dataUsingEncoding:NSUTF8StringEncoding]);
 
-            NSURLResponse *authResponseLD = nil;
-            NSError *authErrorLD = nil;
-            NSData *authDataLD = [NSURLConnection sendSynchronousRequest:authReqLD returningResponse:&authResponseLD error:&authErrorLD];
-
-            NSString *oldDsid = nil;
-            NSString *oldStyleToken = nil;
-            if (authDataLD) {
-                NSDictionary *parsedAuthLD = [NSPropertyListSerialization propertyListWithData:authDataLD options:0 format:NULL error:nil];
-                oldDsid = parsedAuthLD[@"appleAccountInfo"][@"dsid"];
-                oldStyleToken = parsedAuthLD[@"tokens"][@"mmeAuthToken"];
+            NSDictionary *triggerCpd = fetchAnisetteFresh();
+            if (!triggerCpd) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
             }
 
-            if (oldDsid && oldStyleToken) {
-                NSString *identitySettingsLD = base64_encode([[NSString stringWithFormat:@"%@:%@", oldDsid, oldStyleToken] dataUsingEncoding:NSUTF8StringEncoding]);
-                NSMutableURLRequest *settingsReqLD = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/get_account_settings"]];
-                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:settingsReqLD];
-                settingsReqLD.HTTPMethod = @"POST";
-                [settingsReqLD setValue:[NSString stringWithFormat:@"Basic %@", identitySettingsLD] forHTTPHeaderField:@"Authorization"];
-                [settingsReqLD setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-                [settingsReqLD setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
-                [settingsReqLD setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
-                [settingsReqLD setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
-                [settingsReqLD setValue:@"false" forHTTPHeaderField:@"X-Aos-Accept-Tos"];
-                [settingsReqLD setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-                [settingsReqLD setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+            NSLog(@"[GSAPort] requesting /auth to check for verification method");
+            NSMutableURLRequest *authCheckReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth"]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authCheckReq];
+            [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+            [authCheckReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+            [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
+            [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+            [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+            [authCheckReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+            [authCheckReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+            [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+            if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+            NSURLResponse *authCheckResponse = nil;
+            NSError *authCheckError = nil;
+            NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
+            NSHTTPURLResponse *authCheckHttp = (NSHTTPURLResponse *)authCheckResponse;
+            NSString *authCookieHeader = authCheckHttp.allHeaderFields[@"Set-Cookie"];
+            NSString *aaCookie = nil;
+            if (authCookieHeader) {
+                NSRegularExpression *cookieExpr = [NSRegularExpression regularExpressionWithPattern:@"aa=([^;,]+)" options:0 error:nil];
+                NSTextCheckingResult *cookieMatch = [cookieExpr firstMatchInString:authCookieHeader options:0 range:NSMakeRange(0, authCookieHeader.length)];
+                if (cookieMatch) aaCookie = [authCookieHeader substringWithRange:[cookieMatch rangeAtIndex:1]];
+            }
+            NSString *authCheckBody = authCheckData ? [[NSString alloc] initWithData:authCheckData encoding:NSUTF8StringEncoding] : nil;
+            NSString *smsMode = nil, *smsPhoneId = nil, *smsNonFTEU = nil; // i wonder what FTEU stands for? first time EU?
+            if (authCheckBody && [authCheckBody rangeOfString:@"Too Many Codes Sent" options:NSCaseInsensitiveSearch].location == NSNotFound && [authCheckBody rangeOfString:@"Verification codes cannot be sent" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+                NSRegularExpression *modeExpr = [NSRegularExpression regularExpressionWithPattern:@"mode=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                NSTextCheckingResult *modeMatch = [modeExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (modeMatch) smsMode = [authCheckBody substringWithRange:[modeMatch rangeAtIndex:1]];
+                NSRegularExpression *phoneIdExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.id=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                NSTextCheckingResult *phoneIdMatch = [phoneIdExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (phoneIdMatch) smsPhoneId = [authCheckBody substringWithRange:[phoneIdMatch rangeAtIndex:1]];
+                NSRegularExpression *nonFTEUExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.nonFTEU=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                NSTextCheckingResult *nonFTEUMatch = [nonFTEUExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (nonFTEUMatch) smsNonFTEU = [authCheckBody substringWithRange:[nonFTEUMatch rangeAtIndex:1]];
+            }
 
-                NSURLResponse *settingsResponseLD = nil;
-                NSError *settingsErrorLD = nil;
-                NSData *settingsDataLD = [NSURLConnection sendSynchronousRequest:settingsReqLD returningResponse:&settingsResponseLD error:&settingsErrorLD];
+            NSDictionary *emailVerification = nil;
+            if (authCheckBody) {
+                NSRegularExpression *bootArgsExpr = [NSRegularExpression regularExpressionWithPattern:@"class=\"boot_args\">(.*?)</script>" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+                NSTextCheckingResult *bootArgsMatch = [bootArgsExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (bootArgsMatch) {
+                    NSString *bootArgsJSON = [authCheckBody substringWithRange:[bootArgsMatch rangeAtIndex:1]];
+                    NSDictionary *bootArgs = [NSJSONSerialization JSONObjectWithData:[bootArgsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                    emailVerification = bootArgs[@"direct"][@"emailVerification"];
+                }
+            }
 
-                NSDictionary *replacementTokens = nil;
-                if (settingsDataLD) {
-                    NSDictionary *parsedSettingsLD = [NSPropertyListSerialization propertyListWithData:settingsDataLD options:0 format:NULL error:nil];
-                    if ([parsedSettingsLD[@"tokens"] isKindOfClass:[NSDictionary class]]) {
-                        replacementTokens = parsedSettingsLD[@"tokens"];
+            pend[@"dsid"] = dsid2fa ?: @"";
+            pend[@"idmsToken"] = idmsToken2fa ?: @"";
+
+            if (smsPhoneId && [smsMode isEqualToString:@"sms"]) {
+                NSLog(@"[GSAPort] server decided account uses sms verification, sent it");
+                pend[@"method"] = @"sms";
+                pend[@"phoneId"] = smsPhoneId;
+                pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
+            } else if (emailVerification[@"id"]) {
+                NSLog(@"[GSAPort] server decided account uses email verification, sent");
+                pend[@"method"] = @"email";
+                pend[@"emailId"] = emailVerification[@"id"];
+                pend[@"emailAddrId"] = emailVerification[@"emailAddress"][@"id"] ?: @1;
+                pend[@"emailSecCode"] = emailVerification[@"securityCode"] ?: @{};
+                pend[@"emailCookie"] = aaCookie ?: @"";
+            } else {
+                NSLog(@"[GSAPort] server wants to use trusted device verification, so i'm doing that now");
+                NSMutableURLRequest *triggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/trusteddevice"]];
+                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:triggerReq];
+                [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+                [triggerReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+                [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
+                [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+                [triggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+                [triggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+                [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+                NSURLResponse *triggerResponse = nil;
+                NSError *triggerError = nil;
+                sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
+                pend[@"method"] = @"trusted";
+            }
+
+            pendingTwoFactorState = pend;
+            notify_post([pend[@"method"] isEqualToString:@"sms"] ? twoFactorPromptSMS : [pend[@"method"] isEqualToString:@"email"] ? twoFactorPromptEmail : twoFactorPromptTrusted);
+
+            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        NSString *pet = spd[@"t"][@"com.apple.gs.idms.pet"][@"token"];
+        NSLog(@"[GSAPort] got PET from spd");
+        NSString *adsid = spd[@"adsid"];
+        NSLog(@"[GSAPort] got adsid from spd");
+
+        if (isBrokenAuthenticateURL) {
+            NSString *identityFix = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+            NSMutableURLRequest *authReqFix = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqFix];
+            [authReqFix setValue:[NSString stringWithFormat:@"Basic %@", identityFix] forHTTPHeaderField:@"Authorization"];
+
+            NSURLResponse *responseFix = nil;
+            NSError *errorFix = nil;
+            NSData *dataFix = [NSURLConnection sendSynchronousRequest:authReqFix returningResponse:&responseFix error:&errorFix];
+            NSHTTPURLResponse *httpResponseFix = (NSHTTPURLResponse *)responseFix;
+            if (!httpResponseFix && dataFix) {
+                httpResponseFix = [[NSHTTPURLResponse alloc] initWithURL:authReqFix.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
+
+            if (!dataFix) {
+                NSHTTPURLResponse *failResponseFix = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponseFix cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            [self.client URLProtocol:self didReceiveResponse:httpResponseFix cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:dataFix];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        if (isBrokenFMIPAuthenticateURL) {
+            NSString *identityFixFMIP = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+            NSMutableURLRequest *authReqFixFMIP = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/fmipauthenticate/%@", username]]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqFixFMIP];
+            [authReqFixFMIP setValue:[NSString stringWithFormat:@"Basic %@", identityFixFMIP] forHTTPHeaderField:@"Authorization"];
+
+            NSURLResponse *responseFixFMIP = nil;
+            NSError *errorFixFMIP = nil;
+            NSData *dataFixFMIP = [NSURLConnection sendSynchronousRequest:authReqFixFMIP returningResponse:&responseFixFMIP error:&errorFixFMIP];
+            NSHTTPURLResponse *httpResponseFixFMIP = (NSHTTPURLResponse *)responseFixFMIP;
+            if (!httpResponseFixFMIP && dataFixFMIP) {
+                httpResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:authReqFixFMIP.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
+
+            if (!dataFixFMIP) {
+                NSHTTPURLResponse *failResponseFixFMIP = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            [self.client URLProtocol:self didReceiveResponse:httpResponseFixFMIP cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:dataFixFMIP];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        if (isICloudLogin) {
+            NSString *identity1 = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+
+            NSMutableURLRequest *authReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReq];
+            [authReq setValue:[NSString stringWithFormat:@"Basic %@", identity1] forHTTPHeaderField:@"Authorization"];
+
+            NSURLResponse *authResponse = nil;
+            NSError *authError = nil;
+            NSData *authData = [NSURLConnection sendSynchronousRequest:authReq returningResponse:&authResponse error:&authError];
+
+            NSString *dsid = nil;
+            NSString *mmeAuthToken = nil;
+            if (authData) {
+                NSDictionary *parsed = [NSPropertyListSerialization propertyListWithData:authData options:0 format:NULL error:nil];
+                dsid = parsed[@"appleAccountInfo"][@"dsid"];
+                mmeAuthToken = parsed[@"tokens"][@"mmeAuthToken"];
+            }
+
+            if (!dsid || !mmeAuthToken) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            NSString *identity2 = base64_encode([[NSString stringWithFormat:@"%@:%@", dsid, mmeAuthToken] dataUsingEncoding:NSUTF8StringEncoding]);
+
+            NSMutableURLRequest *settingsReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/get_account_settings"]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:settingsReq];
+            settingsReq.HTTPMethod = @"POST";
+            [settingsReq setValue:[NSString stringWithFormat:@"Basic %@", identity2] forHTTPHeaderField:@"Authorization"];
+            [settingsReq setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+            [settingsReq setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+            [settingsReq setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
+            [settingsReq setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
+            [settingsReq setValue:@"false" forHTTPHeaderField:@"X-Aos-Accept-Tos"];
+            [settingsReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+            [settingsReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+
+            NSURLResponse *settingsResponse = nil;
+            NSError *settingsError = nil;
+            NSData *settingsData = [NSURLConnection sendSynchronousRequest:settingsReq returningResponse:&settingsResponse error:&settingsError];
+            NSHTTPURLResponse *settingsHttp = (NSHTTPURLResponse *)settingsResponse;
+
+            if (!settingsData) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            [self.client URLProtocol:self didReceiveResponse:settingsHttp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:settingsData];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        if (isLoginDelegates) {
+            NSMutableDictionary *substitutedDict = [[NSPropertyListSerialization propertyListWithData:originalBody options:0 format:NULL error:nil] mutableCopy];
+            substitutedDict[@"apple-id"] = adsid;
+            substitutedDict[@"password"] = pet;
+            NSData *substituted = [NSPropertyListSerialization dataWithPropertyList:substitutedDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/iosbuddy/loginDelegates"]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
+            req.HTTPMethod = @"POST";
+            req.HTTPBody = substituted;
+            [req setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+            [req setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+            [req setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+            [req setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
+            [req setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
+            [req setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+            [req setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+
+            NSURLResponse *response = nil;
+            NSError *error = nil;
+            NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
+            NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+            if (!httpResponse && data) {
+                httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
+
+            if (!data) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            NSMutableDictionary *delegatesRespDict = [[NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil] mutableCopy];
+            NSDictionary *delegatesDict = delegatesRespDict[@"delegates"];
+            NSDictionary *mobilemeDict = [delegatesDict isKindOfClass:[NSDictionary class]] ? delegatesDict[@"com.apple.mobileme"] : nil;
+            BOOL mobilemeHasTokens = [mobilemeDict isKindOfClass:[NSDictionary class]] && [mobilemeDict[@"tokens"] isKindOfClass:[NSDictionary class]];
+
+            if (mobilemeHasTokens) {
+                NSString *identityAuthLD = base64_encode([[NSString stringWithFormat:@"%@:%@", username, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+                NSMutableURLRequest *authReqLD = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://setup.icloud.com/setup/authenticate/%@", username]]];
+                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authReqLD];
+                [authReqLD setValue:[NSString stringWithFormat:@"Basic %@", identityAuthLD] forHTTPHeaderField:@"Authorization"];
+
+                NSURLResponse *authResponseLD = nil;
+                NSError *authErrorLD = nil;
+                NSData *authDataLD = [NSURLConnection sendSynchronousRequest:authReqLD returningResponse:&authResponseLD error:&authErrorLD];
+
+                NSString *oldDsid = nil;
+                NSString *oldStyleToken = nil;
+                if (authDataLD) {
+                    NSDictionary *parsedAuthLD = [NSPropertyListSerialization propertyListWithData:authDataLD options:0 format:NULL error:nil];
+                    oldDsid = parsedAuthLD[@"appleAccountInfo"][@"dsid"];
+                    oldStyleToken = parsedAuthLD[@"tokens"][@"mmeAuthToken"];
+                }
+
+                if (oldDsid && oldStyleToken) {
+                    NSString *identitySettingsLD = base64_encode([[NSString stringWithFormat:@"%@:%@", oldDsid, oldStyleToken] dataUsingEncoding:NSUTF8StringEncoding]);
+                    NSMutableURLRequest *settingsReqLD = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/get_account_settings"]];
+                    [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:settingsReqLD];
+                    settingsReqLD.HTTPMethod = @"POST";
+                    [settingsReqLD setValue:[NSString stringWithFormat:@"Basic %@", identitySettingsLD] forHTTPHeaderField:@"Authorization"];
+                    [settingsReqLD setValue:[self.request valueForHTTPHeaderField:@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                    [settingsReqLD setValue:[self.request valueForHTTPHeaderField:@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+                    [settingsReqLD setValue:@"US" forHTTPHeaderField:@"X-MMe-Country"];
+                    [settingsReqLD setValue:@"PDT" forHTTPHeaderField:@"X-MMe-Timezone"];
+                    [settingsReqLD setValue:@"false" forHTTPHeaderField:@"X-Aos-Accept-Tos"];
+                    [settingsReqLD setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                    [settingsReqLD setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+
+                    NSURLResponse *settingsResponseLD = nil;
+                    NSError *settingsErrorLD = nil;
+                    NSData *settingsDataLD = [NSURLConnection sendSynchronousRequest:settingsReqLD returningResponse:&settingsResponseLD error:&settingsErrorLD];
+
+                    NSDictionary *replacementTokens = nil;
+                    if (settingsDataLD) {
+                        NSDictionary *parsedSettingsLD = [NSPropertyListSerialization propertyListWithData:settingsDataLD options:0 format:NULL error:nil];
+                        if ([parsedSettingsLD[@"tokens"] isKindOfClass:[NSDictionary class]]) {
+                            replacementTokens = parsedSettingsLD[@"tokens"];
+                        }
+                    }
+
+                    if (replacementTokens) {
+                        NSMutableDictionary *mutableDelegates = [delegatesDict mutableCopy];
+                        NSMutableDictionary *mutableMobileme = [mobilemeDict mutableCopy];
+                        mutableMobileme[@"tokens"] = replacementTokens;
+                        mutableDelegates[@"com.apple.mobileme"] = mutableMobileme;
+                        delegatesRespDict[@"delegates"] = mutableDelegates;
+                        NSData *modifiedDelegatesData = [NSPropertyListSerialization dataWithPropertyList:delegatesRespDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+                        if (modifiedDelegatesData) data = modifiedDelegatesData;
                     }
                 }
+            }
 
-                if (replacementTokens) {
-                    NSMutableDictionary *mutableDelegates = [delegatesDict mutableCopy];
-                    NSMutableDictionary *mutableMobileme = [mobilemeDict mutableCopy];
-                    mutableMobileme[@"tokens"] = replacementTokens;
-                    mutableDelegates[@"com.apple.mobileme"] = mutableMobileme;
-                    delegatesRespDict[@"delegates"] = mutableDelegates;
-                    NSData *modifiedDelegatesData = [NSPropertyListSerialization dataWithPropertyList:delegatesRespDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-                    if (modifiedDelegatesData) data = modifiedDelegatesData;
+            [self.client URLProtocol:self didReceiveResponse:httpResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:data];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        if (isIMFT) {
+            NSString *delegatesXML = [NSString stringWithFormat:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n\t<dict>\n\t\t<key>apple-id</key>\n\t\t<string>%@</string>\n\t\t<key>client-id</key>\n\t\t<string/>\n\t\t<key>delegates</key>\n\t\t<dict>\n\t\t\t<key>com.apple.madrid</key>\n\t\t\t<dict/>\n\t\t</dict>\n\t\t<key>password</key>\n\t\t<string>%@</string>\n\t</dict>\n</plist>", adsid, pet];
+            NSData *delegatesData = [delegatesXML dataUsingEncoding:NSUTF8StringEncoding];
+
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/iosbuddy/loginDelegates"]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
+            req.HTTPMethod = @"POST";
+            req.HTTPBody = delegatesData;
+            [req setValue:@"text/plist" forHTTPHeaderField:@"Content-Type"];
+            [req setValue:@"<iPhone4,1> <iPhone OS;6.1.3;10B329> <com.apple.AppleAccount/1.0 (com.apple.Accounts/113)>" forHTTPHeaderField:@"X-MMe-Client-Info"];
+            [req setValue:@"Accounts/113 CFNetwork/609.1.4 Darwin/13.0.0" forHTTPHeaderField:@"User-Agent"];
+            for (NSString *key in self.request.allHTTPHeaderFields) {
+                NSString *lower = [key lowercaseString];
+                if (![lower isEqualToString:@"host"] && ![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"content-encoding"] && ![lower isEqualToString:@"x-mme-client-info"] && ![lower isEqualToString:@"content-type"] && ![lower isEqualToString:@"user-agent"]) {
+                    [req setValue:[self.request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
                 }
             }
-        }
 
-        [self.client URLProtocol:self didReceiveResponse:httpResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:data];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
+            NSURLResponse *response = nil;
+            NSError *error = nil;
 
-    if (isIMFT) {
-        NSString *delegatesXML = [NSString stringWithFormat:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n\t<dict>\n\t\t<key>apple-id</key>\n\t\t<string>%@</string>\n\t\t<key>client-id</key>\n\t\t<string/>\n\t\t<key>delegates</key>\n\t\t<dict>\n\t\t\t<key>com.apple.madrid</key>\n\t\t\t<dict/>\n\t\t</dict>\n\t\t<key>password</key>\n\t\t<string>%@</string>\n\t</dict>\n</plist>", adsid, pet];
-        NSData *delegatesData = [delegatesXML dataUsingEncoding:NSUTF8StringEncoding];
-
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://setup.icloud.com/setup/iosbuddy/loginDelegates"]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
-        req.HTTPMethod = @"POST";
-        req.HTTPBody = delegatesData;
-        [req setValue:@"text/plist" forHTTPHeaderField:@"Content-Type"];
-        [req setValue:@"<iPhone4,1> <iPhone OS;6.1.3;10B329> <com.apple.AppleAccount/1.0 (com.apple.Accounts/113)>" forHTTPHeaderField:@"X-MMe-Client-Info"];
-        [req setValue:@"Accounts/113 CFNetwork/609.1.4 Darwin/13.0.0" forHTTPHeaderField:@"User-Agent"];
-        for (NSString *key in self.request.allHTTPHeaderFields) {
-            NSString *lower = [key lowercaseString];
-            if (![lower isEqualToString:@"host"] && ![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"content-encoding"] && ![lower isEqualToString:@"x-mme-client-info"] && ![lower isEqualToString:@"content-type"] && ![lower isEqualToString:@"user-agent"]) {
-                [req setValue:[self.request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
+            NSLog(@"[GSAPort] making loginDelegates request for IM/FT");
+            NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
+            NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+            if (!httpResponse && data) {
+                httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             }
-        }
 
-        NSURLResponse *response = nil;
-        NSError *error = nil;
-
-        NSLog(@"[GSAPort] making loginDelegates request for IM/FT");
-        NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
-        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-        if (!httpResponse && data) {
-            httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        }
-
-        if (!data) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-            [self.client URLProtocolDidFinishLoading:self];
-            return;
-        }
-
-        NSDictionary *parsed = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
-        NSDictionary *serviceData = parsed[@"delegates"][@"com.apple.madrid"][@"service-data"];
-        NSString *authToken = serviceData[@"auth-token"];
-        NSString *profileId = serviceData[@"profile-id"];
-        NSDictionary *selfHandle = serviceData[@"self-handle"];
-
-        if (!authToken) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-            [self.client URLProtocolDidFinishLoading:self];
-            return;
-        }
-
-        NSMutableDictionary *responseDict = [NSMutableDictionary dictionary];
-        responseDict[@"status"] = @0;
-        responseDict[@"auth-token"] = authToken;
-        if (profileId) responseDict[@"profile-id"] = profileId;
-        if (selfHandle) responseDict[@"self-handle"] = selfHandle;
-        NSData *responseData = [NSPropertyListSerialization dataWithPropertyList:responseDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-
-        NSHTTPURLResponse *okResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/xml"}];
-        [self.client URLProtocol:self didReceiveResponse:okResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:responseData];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
-
-    if (isGC) {
-        NSMutableDictionary *substitutedDict = [[NSPropertyListSerialization propertyListWithData:originalBody options:0 format:NULL error:nil] mutableCopy];
-        substitutedDict[@"username"] = adsid;
-        substitutedDict[@"password"] = pet;
-        NSData *substituted = [NSPropertyListSerialization dataWithPropertyList:substitutedDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://profile.gc.apple.com/WebObjects/GKProfileService.woa/wa/authenticateUser"]];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
-        req.HTTPMethod = @"POST";
-        req.HTTPBody = substituted;
-
-        for (NSString *key in self.request.allHTTPHeaderFields) {
-            NSString *lower = [key lowercaseString];
-            if (![lower isEqualToString:@"host"] && ![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"content-encoding"]) {
-                [req setValue:[self.request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
+            if (!data) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
             }
-        }
-        if (![req valueForHTTPHeaderField:@"Content-Type"]) {
-            [req setValue:@"application/x-apple-plist" forHTTPHeaderField:@"Content-Type"];
-        }
 
-        NSLog(@"making modified GC request");
-        NSURLResponse *response = nil;
-        NSError *error = nil;
-        NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
-        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-        if (!httpResponse && data) {
-            httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        }
+            NSDictionary *parsed = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+            NSDictionary *serviceData = parsed[@"delegates"][@"com.apple.madrid"][@"service-data"];
+            NSString *authToken = serviceData[@"auth-token"];
+            NSString *profileId = serviceData[@"profile-id"];
+            NSDictionary *selfHandle = serviceData[@"self-handle"];
 
-        if (!data) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            if (!authToken) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            NSMutableDictionary *responseDict = [NSMutableDictionary dictionary];
+            responseDict[@"status"] = @0;
+            responseDict[@"auth-token"] = authToken;
+            if (profileId) responseDict[@"profile-id"] = profileId;
+            if (selfHandle) responseDict[@"self-handle"] = selfHandle;
+            NSData *responseData = [NSPropertyListSerialization dataWithPropertyList:responseDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+
+            NSHTTPURLResponse *okResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/xml"}];
+            [self.client URLProtocol:self didReceiveResponse:okResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:responseData];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        NSMutableDictionary *outHeaders = [NSMutableDictionary dictionary];
-        if ([httpResponse.allHeaderFields objectForKey:@"Content-Type"]) [outHeaders setObject:[httpResponse.allHeaderFields objectForKey:@"Content-Type"] forKey:@"Content-Type"];
-        if ([httpResponse.allHeaderFields objectForKey:@"Content-Encoding"]) [outHeaders setObject:[httpResponse.allHeaderFields objectForKey:@"Content-Encoding"] forKey:@"Content-Encoding"];
+        if (isGC) {
+            NSMutableDictionary *substitutedDict = [[NSPropertyListSerialization propertyListWithData:originalBody options:0 format:NULL error:nil] mutableCopy];
+            substitutedDict[@"username"] = adsid;
+            substitutedDict[@"password"] = pet;
+            NSData *substituted = [NSPropertyListSerialization dataWithPropertyList:substitutedDict format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
 
-        NSHTTPURLResponse *okResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:httpResponse.statusCode HTTPVersion:@"HTTP/1.1" headerFields:outHeaders];
-        [self.client URLProtocol:self didReceiveResponse:okResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:data];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://profile.gc.apple.com/WebObjects/GKProfileService.woa/wa/authenticateUser"]];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
+            req.HTTPMethod = @"POST";
+            req.HTTPBody = substituted;
 
-    if (isFMIPInit) {
-        NSMutableDictionary *bodyDict = [[NSJSONSerialization JSONObjectWithData:originalBody options:0 error:nil] mutableCopy];
-        NSMutableDictionary *clientContext = [bodyDict[@"clientContext"] mutableCopy];
-        clientContext[@"osVersion"] = @"9.0";
-        clientContext[@"appVersion"] = @"5.0";
-        bodyDict[@"clientContext"] = clientContext;
-        NSData *rewrittenBody = [NSJSONSerialization dataWithJSONObject:bodyDict options:0 error:nil];
+            for (NSString *key in self.request.allHTTPHeaderFields) {
+                NSString *lower = [key lowercaseString];
+                if (![lower isEqualToString:@"host"] && ![lower isEqualToString:@"content-length"] && ![lower isEqualToString:@"content-encoding"]) {
+                    [req setValue:[self.request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
+                }
+            }
+            if (![req valueForHTTPHeaderField:@"Content-Type"]) {
+                [req setValue:@"application/x-apple-plist" forHTTPHeaderField:@"Content-Type"];
+            }
 
-        NSString *identityFMIP = base64_encode([[NSString stringWithFormat:@"%@:%@", adsid, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+            NSLog(@"making modified GC request");
+            NSURLResponse *response = nil;
+            NSError *error = nil;
+            NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
+            NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+            if (!httpResponse && data) {
+                httpResponse = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
 
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:request.URL];
-        [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
-        req.HTTPMethod = request.HTTPMethod;
-        req.HTTPBody = rewrittenBody;
-        for (NSString *key in request.allHTTPHeaderFields) {
-            [req setValue:[request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
-        }
-        [req setValue:[NSString stringWithFormat:@"Basic %@", identityFMIP] forHTTPHeaderField:@"Authorization"];
-        if ([request valueForHTTPHeaderField:@"X-Apple-Find-API-Ver"]) {
-            [req setValue:@"3.0" forHTTPHeaderField:@"X-Apple-Find-API-Ver"];
-        }
+            if (!data) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
 
-        NSURLResponse *response = nil;
-        NSError *error = nil;
-        NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
-        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
-        if (!httpResponse && data) {
-            httpResponse = [[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-        }
+            NSMutableDictionary *outHeaders = [NSMutableDictionary dictionary];
+            if ([httpResponse.allHeaderFields objectForKey:@"Content-Type"]) [outHeaders setObject:[httpResponse.allHeaderFields objectForKey:@"Content-Type"] forKey:@"Content-Type"];
+            if ([httpResponse.allHeaderFields objectForKey:@"Content-Encoding"]) [outHeaders setObject:[httpResponse.allHeaderFields objectForKey:@"Content-Encoding"] forKey:@"Content-Encoding"];
 
-        if (!data) {
-            NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-            [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            NSHTTPURLResponse *okResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:httpResponse.statusCode HTTPVersion:@"HTTP/1.1" headerFields:outHeaders];
+            [self.client URLProtocol:self didReceiveResponse:okResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:data];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
 
-        [self.client URLProtocol:self didReceiveResponse:httpResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-        [self.client URLProtocol:self didLoadData:data];
-        [self.client URLProtocolDidFinishLoading:self];
-        return;
-    }
+        if (isFMIPInit) {
+            NSMutableDictionary *bodyDict = [[NSJSONSerialization JSONObjectWithData:originalBody options:0 error:nil] mutableCopy];
+            NSMutableDictionary *clientContext = [bodyDict[@"clientContext"] mutableCopy];
+            clientContext[@"osVersion"] = @"9.0";
+            clientContext[@"appVersion"] = @"5.0";
+            bodyDict[@"clientContext"] = clientContext;
+            NSData *rewrittenBody = [NSJSONSerialization dataWithJSONObject:bodyDict options:0 error:nil];
 
-    NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
-    [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    [self.client URLProtocolDidFinishLoading:self];
+            NSString *identityFMIP = base64_encode([[NSString stringWithFormat:@"%@:%@", adsid, pet] dataUsingEncoding:NSUTF8StringEncoding]);
+
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:request.URL];
+            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:req];
+            req.HTTPMethod = request.HTTPMethod;
+            req.HTTPBody = rewrittenBody;
+            for (NSString *key in request.allHTTPHeaderFields) {
+                [req setValue:[request valueForHTTPHeaderField:key] forHTTPHeaderField:key];
+            }
+            [req setValue:[NSString stringWithFormat:@"Basic %@", identityFMIP] forHTTPHeaderField:@"Authorization"];
+            if ([request valueForHTTPHeaderField:@"X-Apple-Find-API-Ver"]) {
+                [req setValue:@"3.0" forHTTPHeaderField:@"X-Apple-Find-API-Ver"];
+            }
+
+            NSURLResponse *response = nil;
+            NSError *error = nil;
+            NSData *data = [NSURLConnection sendSynchronousRequest:req returningResponse:&response error:&error];
+            NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+            if (!httpResponse && data) {
+                httpResponse = [[NSHTTPURLResponse alloc] initWithURL:request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+            }
+
+            if (!data) {
+                NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:502 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+                [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
+
+            [self.client URLProtocol:self didReceiveResponse:httpResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:data];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+
+        NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
+        [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocolDidFinishLoading:self];
+    }];
+    return;
 }
 
 @end
