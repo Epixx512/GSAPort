@@ -704,10 +704,16 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 }
                 NSURLResponse *submitResponse = nil;
                 NSError *submitError = nil;
-                sendRequestFreshConnection(submitReq, &submitResponse, &submitError);
+                NSData *submitData = sendRequestFreshConnection(submitReq, &submitResponse, &submitError);
                 NSHTTPURLResponse *submitHttp = (NSHTTPURLResponse *)submitResponse;
 
-                if (submitHttp.statusCode != 200) {
+               id submitResp = submitData ? [NSPropertyListSerialization propertyListWithData:submitData options:0 format:NULL error:nil] : nil;
+               if (!submitResp) submitResp = submitData ? [NSJSONSerialization JSONObjectWithData:submitData options:0 error:nil] : nil;
+               NSInteger submitEc = ([submitResp isKindOfClass:[NSDictionary class]]) ? [submitResp[@"ec"] integerValue] : 0;
+               BOOL submitFailed = (submitHttp.statusCode != 200) || (submitEc == -21669);
+
+               if (submitFailed) {
+                    NSLog(@"[GSAPort] incorrect verification code");
                     [[[UIAlertView alloc] initWithTitle:@"Incorrect verification code" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
                     BOOL cancelled = NO;
                     BOOL timedOut = NO;
