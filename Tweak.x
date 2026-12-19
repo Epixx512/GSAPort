@@ -889,6 +889,15 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSData *m2Data = completeResp[@"M2"];
         if (!m2Data) {
             srp_user_delete(usr);
+            if (isGC) {
+                NSString *gcFailXML = @"<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple Computer//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>status</key><integer>5012</integer><key>message</key><string>status = 5012, INVALID NAME OR PASSWORD</string></dict></plist>"; // obtained from authenticateUser's response if you just send it anything non-gsa
+                NSData *gcFailData = [gcFailXML dataUsingEncoding:NSUTF8StringEncoding];
+                NSHTTPURLResponse *gcFailResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/x-apple-plist"}];
+                [self.client URLProtocol:self didReceiveResponse:gcFailResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocol:self didLoadData:gcFailData];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
             NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
@@ -1492,6 +1501,8 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             if (activeVerifyingAlert) {
                 verifyingAlertSuppressCancelNotify = YES;
                 [activeVerifyingAlert dismissWithClickedButtonIndex:activeVerifyingAlert.cancelButtonIndex animated:YES];
+                activeVerifyingAlert = nil;
+                activeVerifyingDelegate = nil;
             }
             GSAPortIncorrectCodeAlertDelegate *delegate = [GSAPortIncorrectCodeAlertDelegate new];
             activeIncorrectCodeDelegate = delegate;
@@ -1501,6 +1512,8 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             if (activeVerifyingAlert) {
                 verifyingAlertSuppressCancelNotify = YES;
                 [activeVerifyingAlert dismissWithClickedButtonIndex:activeVerifyingAlert.cancelButtonIndex animated:YES];
+                activeVerifyingAlert = nil;
+                activeVerifyingDelegate = nil;
             }
             [[[UIAlertView alloc] initWithTitle:@"Code validated!" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
