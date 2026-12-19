@@ -311,8 +311,11 @@ static const char *twoFactorCancelNotification = "com.podpod123.gsaport.twofacto
 static const char *twoFactorPromptDismissNotification = "com.podpod123.gsaport.twofactor-prompt-dismiss";
 static const char *twoFactorIncorrectCodeNotification = "com.podpod123.gsaport.twofactor-incorrect-code";
 static NSMutableDictionary *pendingTwoFactorState = nil;
+static BOOL twoFactorVerificationCancelled = NO;
 static const char *twoFactorIncorrectCodeAckNotification = "com.podpod123.gsaport.twofactor-incorrect-code-ack";
-static int twoFactorCodeNotificationToken = 0;
+static const char *twoFactorVerifyingCancelNotification = "com.podpod123.gsaport.twofactor-verifying-cancel";
+static const char *twoFactorVerifiedNotification = "com.podpod123.gsaport.twofactor-verified";
+static int twoFactorCodeNotificationToken = 0, persistentCodeToken = 0, persistentCancelToken = 0, persistentVerifyCancelToken = 0;
 
 @interface GSAPortTwoFactorPrompt : NSObject <UIAlertViewDelegate>
 @end
@@ -330,6 +333,22 @@ static GSAPortIncorrectCodeAlertDelegate *activeIncorrectCodeDelegate = nil;
 }
 @end
 
+static UIAlertView *activeVerifyingAlert = nil;
+static BOOL verifyingAlertSuppressCancelNotify = NO;
+
+@interface GSAPortVerifyingAlertDelegate : NSObject <UIAlertViewDelegate>
+@end
+static GSAPortVerifyingAlertDelegate *activeVerifyingDelegate = nil;
+
+@implementation GSAPortVerifyingAlertDelegate
+- (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
+    if (!verifyingAlertSuppressCancelNotify) notify_post(twoFactorVerifyingCancelNotification);
+    verifyingAlertSuppressCancelNotify = NO;
+    activeVerifyingAlert = nil;
+    activeVerifyingDelegate = nil;
+}
+@end
+
 @implementation GSAPortTwoFactorPrompt
 - (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
     if (buttonIndex == alertView.cancelButtonIndex) notify_post(twoFactorCancelNotification);
@@ -338,6 +357,19 @@ static GSAPortIncorrectCodeAlertDelegate *activeIncorrectCodeDelegate = nil;
         if (code.length == 6 && [code rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound) {
             notify_set_state(twoFactorCodeNotificationToken, code.longLongValue);
             notify_post(twoFactorCodeNotification);
+
+            GSAPortVerifyingAlertDelegate *verifyingDelegate = [GSAPortVerifyingAlertDelegate new];
+            activeVerifyingDelegate = verifyingDelegate;
+            UIAlertView *verifyingAlert = [[UIAlertView alloc] initWithTitle:@"Verifying code..." message:nil delegate:verifyingDelegate cancelButtonTitle:@"Cancel" otherButtonTitles:nil];
+            activeVerifyingAlert = verifyingAlert;
+            [verifyingAlert show];
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                if (activeVerifyingAlert == verifyingAlert) {
+                    [verifyingAlert dismissWithClickedButtonIndex:verifyingAlert.cancelButtonIndex animated:YES];
+                    [[[UIAlertView alloc] initWithTitle:@"Verification timed out" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
+                }
+            });
         } else notify_post(twoFactorCancelNotification);
     }
     activeTwoFactorAlert = nil;
@@ -537,13 +569,18 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
 static void handleTwoFactorCodeSubmission(NSString *code) {
     NSDictionary *pendState = pendingTwoFactorState;
     if (!pendState) return;
-
-    if (trySubmitTwoFactorCode(pendState, code)) {
-        pendingTwoFactorState = nil;
+    twoFactorVerificationCancelled = NO;
+    BOOL success = trySubmitTwoFactorCode(pendState, code);
+    if (twoFactorVerificationCancelled) {
+        NSLog(@"[GSAPort] verification was either cancelled or timed out, discarding result");
         return;
     }
-
-    NSLog(@"[GSAPort] incorrect verification code");
+    if (success) {
+        pendingTwoFactorState = nil;
+        notify_post(twoFactorVerifiedNotification);
+        return;
+    }
+    NSLog(@"[GSAPort] incorrect verification code!");
     notify_post(twoFactorIncorrectCodeNotification);
     waitForIncorrectCodeAck();
     notify_post([pendState[@"method"] isEqualToString:@"sms"] ? twoFactorPromptSMS : [pendState[@"method"] isEqualToString:@"email"] ? twoFactorPromptEmail : twoFactorPromptTrusted);
@@ -613,7 +650,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     BOOL isFMIPInit = [host hasSuffix:@"fmipmobile.icloud.com"] && [path rangeOfString:@"/fmipservice/device/"].location != NSNotFound && [path hasSuffix:@"/initClient"];
     BOOL isAccountSettingsDirect = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/get_account_settings"];
     BOOL accountSettingsHasPlaintextCreds = NO; // to patch the verify your account shit on ios 7 because it likes to send plaintext credentials to get_account_settings
-    if (isAccountSettingsDirect && !accountSettingsHasPlaintextCreds) {
+    if (isAccountSettingsDirect) {
         NSString *asAuthHeader = [request valueForHTTPHeaderField:@"Authorization"];
         if ([asAuthHeader hasPrefix:@"Basic "]) {
             NSData *asDecoded = base64_decode([asAuthHeader substringFromIndex:6]);
@@ -629,7 +666,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     BOOL isBrokenFMIPAuthenticateURL = [host isEqualToString:@"setup.icloud.com"] && [path isEqualToString:@"/setup/fmipauthenticate/$APPLE_ID$"];
     NSLog(@"[GSAPort] url: %@", request.URL.absoluteString);
 
-    if (isAccountSettingsDirect) {
+    if (isAccountSettingsDirect && !accountSettingsHasPlaintextCreds) {
         NSOperationQueue *asQueue = [[NSOperationQueue alloc] init];
         [asQueue addOperationWithBlock:^{
             NSMutableURLRequest *reqAS = buildForwardedRequest(request.URL, request.HTTPMethod, request.HTTPBody, request);
@@ -1412,8 +1449,6 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     NSLog(@"[GSAPort] ctor, loaded into process: %@", processName);
     [NSURLProtocol registerClass:[GSAPortProtocol class]];
     if (kCFCoreFoundationVersionNumber > 847.27) %init(GSAPortSession);
-    static int persistentCodeToken = 0;
-    static int persistentCancelToken = 0;
     notify_register_dispatch(twoFactorCodeNotification, &persistentCodeToken, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(int token) {
         uint64_t state = 0;
         notify_get_state(token, &state);
@@ -1422,9 +1457,12 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     notify_register_dispatch(twoFactorCancelNotification, &persistentCancelToken, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(int token) {
         pendingTwoFactorState = nil;
     });
+    notify_register_dispatch(twoFactorVerifyingCancelNotification, &persistentVerifyCancelToken, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(int token) {
+        twoFactorVerificationCancelled = YES;
+    });
     if ([processName isEqualToString:@"SpringBoard"]) {
         notify_register_check(twoFactorCodeNotification, &twoFactorCodeNotificationToken);
-        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0;
+        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0, verifiedToken = 0;
         notify_register_dispatch(twoFactorPromptSMS, &smsToken, dispatch_get_main_queue(), ^(int token) {
             showVerificationCodePrompt(@"Check your SMS for a verification code and enter it here:");
         });
@@ -1442,9 +1480,20 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             }
         });
         notify_register_dispatch(twoFactorIncorrectCodeNotification, &incorrectCodeToken, dispatch_get_main_queue(), ^(int token) {
+            if (activeVerifyingAlert) {
+                verifyingAlertSuppressCancelNotify = YES;
+                [activeVerifyingAlert dismissWithClickedButtonIndex:activeVerifyingAlert.cancelButtonIndex animated:YES];
+            }
             GSAPortIncorrectCodeAlertDelegate *delegate = [GSAPortIncorrectCodeAlertDelegate new];
             activeIncorrectCodeDelegate = delegate;
             [[[UIAlertView alloc] initWithTitle:@"Incorrect verification code" message:nil delegate:delegate cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
+        });
+        notify_register_dispatch(twoFactorVerifiedNotification, &verifiedToken, dispatch_get_main_queue(), ^(int token) {
+            if (activeVerifyingAlert) {
+                verifyingAlertSuppressCancelNotify = YES;
+                [activeVerifyingAlert dismissWithClickedButtonIndex:activeVerifyingAlert.cancelButtonIndex animated:YES];
+            }
+            [[[UIAlertView alloc] initWithTitle:@"Code validated!" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
     }
 }
