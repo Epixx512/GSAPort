@@ -7,4 +7,14 @@ Patches the dsxmlrpc request from AppleIDAuthAgent, replacing the productName wi
 
 AI usage: GSAPort is partially AI assisted, with Claude Sonnet 5.5. AI assisted means parts of its code are corrected by AI, while most of the code is still human written. I do have Obj-C experience, and I have throughly checked all AI-touched portions of GSAPort. Most of the SRP algorithm comes from https://github.com/cocagne/pysrp, and AI was used to convert the more complicated components to the C equivalent. This does *NOT* mean the project is vibecoded!!
 
-Big source of information: https://gist.github.com/JJTech0130/049716196f5f1751b8944d93e73d3452. Anisette server is https://mac-ani.jkcoxson.com/, with machine provisioning. Using the headers on the root page can get your account locked, so don't do that.
+References:
+https://gist.github.com/JJTech0130/049716196f5f1751b8944d93e73d3452.
+https://github.com/ionescu007/Blackwood-4NT/blob/main/README.md
+https://github.com/mwpcheung/gsalogin
+https://theapplewiki.com/wiki/Grand%5FSlam%5FAuthentication
+https://github.com/MathewYaldo/Apple-GSA-Protocol
+My own macOS Sierra and iOS 10 auth transactions
+
+Anisette server is https://mac-ani.jkcoxson.com/. Your hardware UUID is sent to my server, which then uses the upstream anisette server to provision a new machine identity. My server then stores that blob with your UUID, so when your device asks my server for anisette headers, it will request headers using that blob, so the output will always be the same machine identity to avoid conflicts. Using the headers on the root page of mac-ani.jkcoxson.com can get your account locked, so don't do that.
+
+Also, special thanks to GSAPort Beta by sdhEmily: https://github.com/sdhEmily/GSAPort. It is what originally implemented SMS and the UI alerts, and I took some inspiration from that.
