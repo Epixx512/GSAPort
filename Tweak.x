@@ -1013,14 +1013,40 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 if (nonFTEUMatch) smsNonFTEU = [authCheckBody substringWithRange:[nonFTEUMatch rangeAtIndex:1]];
             }
 
+            NSDictionary *direct = nil;
             NSDictionary *emailVerification = nil;
+            NSDictionary *phoneVerification = nil;
             if (authCheckBody) {
                 NSRegularExpression *bootArgsExpr = [NSRegularExpression regularExpressionWithPattern:@"class=\"boot_args\">(.*?)</script>" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
                 NSTextCheckingResult *bootArgsMatch = [bootArgsExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
                 if (bootArgsMatch) {
                     NSString *bootArgsJSON = [authCheckBody substringWithRange:[bootArgsMatch rangeAtIndex:1]];
                     NSDictionary *bootArgs = [NSJSONSerialization JSONObjectWithData:[bootArgsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-                    emailVerification = bootArgs[@"direct"][@"emailVerification"];
+                    direct = bootArgs[@"direct"];
+                    emailVerification = direct[@"emailVerification"];
+                    phoneVerification = direct[@"phoneNumberVerification"];
+                    if (!emailVerification && !phoneVerification && direct) NSLog(@"[GSAPort] unrecognized verification info in boot_args! direct keys: %@", [direct allKeys]);
+                }
+            }
+            if (!smsPhoneId && phoneVerification[@"phoneNumber"][@"id"]) {
+                smsPhoneId = phoneVerification[@"phoneNumber"][@"id"];
+                smsMode = @"sms";
+                id nonFTEUVal = phoneVerification[@"phoneNumber"][@"nonFTEU"]; // using id cause i'm not sure what type it is in the json
+                smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
+            }
+            // the inner part of the phoneNumber dictionary so we parse the string of whatever that is
+            if (!smsPhoneId && authCheckBody) {
+                NSRegularExpression *phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"phoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
+                NSTextCheckingResult *phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (phoneBlockMatch) {
+                    NSString *phoneBlock = [authCheckBody substringWithRange:[phoneBlockMatch rangeAtIndex:1]];
+                    NSRegularExpression *idExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"id\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
+                    NSTextCheckingResult *idMatch2 = [idExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
+                    if (idMatch2) smsPhoneId = [phoneBlock substringWithRange:[idMatch2 rangeAtIndex:1]];
+                    NSRegularExpression *nonFTEUExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"nonFTEU\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
+                    NSTextCheckingResult *nonFTEUMatch2 = [nonFTEUExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
+                    if (nonFTEUMatch2) smsNonFTEU = [phoneBlock substringWithRange:[nonFTEUMatch2 rangeAtIndex:1]];
+                    if (smsPhoneId) smsMode = @"sms";
                 }
             }
 
