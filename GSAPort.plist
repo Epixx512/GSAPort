@@ -18,6 +18,8 @@
             <string>AppleIDAuthAgent</string>
             <string>SpringBoard</string>
         </array>
+        <key>Mode</key>
+        <string>Any</string>
     </dict>
 </dict>
 </plist>

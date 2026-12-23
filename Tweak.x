@@ -785,7 +785,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSData *aData = [NSData dataWithBytes:bytesA length:lenA];
 
         NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init"}];
-        initInner[@"cpd"] = cpd;
+        NSMutableDictionary *cpdForBody = [cpd mutableCopy];
+        [cpdForBody removeObjectForKey:@"User-Agent"];
+        initInner[@"cpd"] = cpdForBody;
         NSData *initPlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": initInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
         NSMutableURLRequest *initReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
         [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:initReq];
@@ -797,6 +799,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         [initReq setValue:cpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
         [initReq setValue:cpd[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
         [initReq setValue:cpd[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
+        if (cpd) { for (NSString *key in cpd) [initReq setValue:cpd[key] forHTTPHeaderField:key]; }
         NSLog(@"[GSAPort] making gsa init request");
         NSURLResponse *initResponse = nil;
         NSError *initError = nil;
@@ -808,6 +811,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             sleep(7);
         }
         NSDictionary *initResp = initData ? [NSPropertyListSerialization propertyListWithData:initData options:0 format:NULL error:nil][@"Response"] : nil;
+        NSDictionary *initStatus = initResp[@"Status"];
+        long initEc = [initStatus[@"ec"] integerValue];
+        if (initEc != 0) NSLog(@"[GSAPort] gsa init error: ec=%ld, em=%@", initEc, initStatus[@"em"]);
 
         if (!initResp || !initResp[@"sp"]) {
             srp_user_delete(usr);
@@ -851,7 +857,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSData *mData = [NSData dataWithBytes:bytesM length:lenM];
 
         NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete"}];
-        completeInner[@"cpd"] = cpd;
+        NSMutableDictionary *cpdCompleteForBody = [cpd mutableCopy];
+        [cpdCompleteForBody removeObjectForKey:@"User-Agent"];
+        completeInner[@"cpd"] = cpdCompleteForBody;
         NSData *completePlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": completeInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
         NSDictionary *cpdComplete = cpd;
         sleep(1);
@@ -866,6 +874,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         [completeReq setValue:cpdComplete[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
         [completeReq setValue:cpdComplete[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
         [completeReq setValue:cpdComplete[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
+        if (cpdComplete) { for (NSString *key in cpdComplete) [completeReq setValue:cpdComplete[key] forHTTPHeaderField:key]; }
         NSLog(@"[GSAPort] making gsa complete request");
         NSURLResponse *completeResponse = nil;
         NSError *completeError = nil;
@@ -877,6 +886,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             sleep(7);
         }
         NSDictionary *completeResp = completeData ? [NSPropertyListSerialization propertyListWithData:completeData options:0 format:NULL error:nil][@"Response"] : nil;
+        NSDictionary *completeStatus = completeResp[@"Status"];
+        long completeEc = [completeStatus[@"ec"] integerValue];
+        if (completeEc != 0) NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
 
         if (!completeResp) {
             srp_user_delete(usr);
