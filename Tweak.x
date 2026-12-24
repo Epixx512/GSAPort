@@ -530,7 +530,7 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
     NSMutableURLRequest *submitReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:submitURL]];
     [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:submitReq];
     [submitReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-    [submitReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+    [submitReq setValue:submitCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
     [submitReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
     [submitReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
     [submitReq setValue:identityToken forHTTPHeaderField:@"X-Apple-Identity-Token"];
@@ -540,6 +540,7 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
     if (submitCpd) { for (NSString *key in submitCpd) [submitReq setValue:submitCpd[key] forHTTPHeaderField:key]; }
     if (isSMS) {
         submitReq.HTTPMethod = @"POST";
+        if ([pendState[@"smsCookie"] length] > 0) [submitReq setValue:[NSString stringWithFormat:@"aa=%@", pendState[@"smsCookie"]] forHTTPHeaderField:@"Cookie"];
         NSDictionary *serverInfo = @{@"phoneNumber.id": pendState[@"phoneId"], @"mode": @"sms", @"phoneNumber.nonFTEU": pendState[@"nonFTEU"] ?: @"false"};
         submitReq.HTTPBody = [NSPropertyListSerialization dataWithPropertyList:@{@"securityCode.code": code, @"serverInfo": serverInfo} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
     } else if (isEmail) {
@@ -795,7 +796,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         initReq.HTTPBody = initPlistData;
         [initReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
         [initReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-        [initReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+        [initReq setValue:cpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
         [initReq setValue:cpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
         [initReq setValue:cpd[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
         [initReq setValue:cpd[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
@@ -870,7 +871,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         completeReq.HTTPBody = completePlistData;
         [completeReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
         [completeReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
-        [completeReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+        [completeReq setValue:cpdComplete[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
         [completeReq setValue:cpdComplete[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
         [completeReq setValue:cpdComplete[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
         [completeReq setValue:cpdComplete[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
@@ -992,7 +993,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             NSMutableURLRequest *authCheckReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth"]];
             [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authCheckReq];
             [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-            [authCheckReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+            [authCheckReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
             [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
             [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
             [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
@@ -1097,6 +1098,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 pend[@"method"] = @"sms";
                 pend[@"phoneId"] = smsPhoneId;
                 pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
+                pend[@"smsCookie"] = aaCookie ?: @"";
             } else if (emailVerification[@"id"]) {
                 NSLog(@"[GSAPort] server decided account uses email verification, sent");
                 pend[@"method"] = @"email";
