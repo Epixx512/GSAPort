@@ -1040,16 +1040,26 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                     if (!emailVerification && !phoneVerification && direct) NSLog(@"[GSAPort] unrecognized verification info in boot_args! direct keys: %@", [direct allKeys]);
                 }
             }
-            if (!smsPhoneId && phoneVerification[@"phoneNumber"][@"id"]) {
-                smsPhoneId = phoneVerification[@"phoneNumber"][@"id"];
+            if (!smsPhoneId && phoneVerification[@"trustedPhoneNumber"][@"id"]) {
+                smsPhoneId = [phoneVerification[@"trustedPhoneNumber"][@"id"] description];
                 smsMode = @"sms";
-                id nonFTEUVal = phoneVerification[@"phoneNumber"][@"nonFTEU"]; // using id cause i'm not sure what type it is in the json
+                id nonFTEUVal = phoneVerification[@"trustedPhoneNumber"][@"nonFTEU"];
+                smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
+            }
+            if (!smsPhoneId && phoneVerification[@"phoneNumber"][@"id"]) {
+                smsPhoneId = [phoneVerification[@"phoneNumber"][@"id"] description];
+                smsMode = @"sms";
+                id nonFTEUVal = phoneVerification[@"phoneNumber"][@"nonFTEU"];
                 smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
             }
             // the inner part of the phoneNumber dictionary so we parse the string of whatever that is
             if (!smsPhoneId && authCheckBody) {
-                NSRegularExpression *phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"phoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
+                NSRegularExpression *phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"trustedPhoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
                 NSTextCheckingResult *phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                if (!phoneBlockMatch) {
+                    phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"phoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
+                    phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                }
                 if (phoneBlockMatch) {
                     NSString *phoneBlock = [authCheckBody substringWithRange:[phoneBlockMatch rangeAtIndex:1]];
                     NSRegularExpression *idExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"id\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
