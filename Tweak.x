@@ -540,9 +540,11 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
     if (submitCpd) { for (NSString *key in submitCpd) [submitReq setValue:submitCpd[key] forHTTPHeaderField:key]; }
     if (isSMS) {
         submitReq.HTTPMethod = @"POST";
+        [submitReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [submitReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
         if ([pendState[@"smsCookie"] length] > 0) [submitReq setValue:[NSString stringWithFormat:@"aa=%@", pendState[@"smsCookie"]] forHTTPHeaderField:@"Cookie"];
-        NSDictionary *serverInfo = @{@"phoneNumber.id": pendState[@"phoneId"], @"mode": @"sms", @"phoneNumber.nonFTEU": pendState[@"nonFTEU"] ?: @"false"};
-        submitReq.HTTPBody = [NSPropertyListSerialization dataWithPropertyList:@{@"securityCode.code": code, @"serverInfo": serverInfo} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+        NSDictionary *smsBody = @{@"securityCode": @{@"code": code}, @"phoneNumber": @{@"id": @([pendState[@"phoneId"] integerValue])}, @"mode": @"sms"};
+        submitReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:smsBody options:0 error:nil];
     } else if (isEmail) {
         submitReq.HTTPMethod = @"POST";
         [submitReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -1080,7 +1082,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 NSLog(@"[GSAPort] server decided account uses sms verification, sent it");
                 NSMutableURLRequest *smsTriggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/phone/put?referrer=/auth"]];
                 [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:smsTriggerReq];
-                smsTriggerReq.HTTPMethod = @"PUT";
+                smsTriggerReq.HTTPMethod = @"POST";
                 [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
                 [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
                 [smsTriggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
