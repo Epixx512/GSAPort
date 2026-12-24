@@ -1077,6 +1077,23 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
 
             if (smsPhoneId && [smsMode isEqualToString:@"sms"]) {
                 NSLog(@"[GSAPort] server decided account uses sms verification, sent it");
+                NSMutableURLRequest *smsTriggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/phone/put?referrer=/auth"]];
+                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:smsTriggerReq];
+                smsTriggerReq.HTTPMethod = @"PUT";
+                [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+                [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+                [smsTriggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+                [smsTriggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                [smsTriggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+                [smsTriggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+                [smsTriggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+                [smsTriggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (aaCookie) [smsTriggerReq setValue:[NSString stringWithFormat:@"aa=%@", aaCookie] forHTTPHeaderField:@"Cookie"];
+                if (triggerCpd) { for (NSString *key in triggerCpd) [smsTriggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+                smsTriggerReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"phoneNumber": @{@"id": @([smsPhoneId integerValue])}, @"mode": @"sms"} options:0 error:nil];
+                NSURLResponse *smsTriggerResponse = nil;
+                NSError *smsTriggerError = nil;
+                sendRequestFreshConnection(smsTriggerReq, &smsTriggerResponse, &smsTriggerError);
                 pend[@"method"] = @"sms";
                 pend[@"phoneId"] = smsPhoneId;
                 pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
@@ -1092,7 +1109,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 NSMutableURLRequest *triggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/trusteddevice"]];
                 [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:triggerReq];
                 [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-                [triggerReq setValue:@"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0" forHTTPHeaderField:@"User-Agent"];
+                [triggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
                 [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
                 [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                 [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
