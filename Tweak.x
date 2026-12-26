@@ -991,125 +991,10 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 return;
             }
 
-            NSLog(@"[GSAPort] requesting /auth to check for verification method");
-            NSMutableURLRequest *authCheckReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth"]];
-            [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authCheckReq];
-            [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
-            [authCheckReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
-            [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
-            [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-            [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-            [authCheckReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-            [authCheckReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
-            [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-            if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
-            NSURLResponse *authCheckResponse = nil;
-            NSError *authCheckError = nil;
-            NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
-            NSHTTPURLResponse *authCheckHttp = (NSHTTPURLResponse *)authCheckResponse;
-            NSString *authCookieHeader = authCheckHttp.allHeaderFields[@"Set-Cookie"];
-            NSString *aaCookie = nil;
-            if (authCookieHeader) {
-                NSRegularExpression *cookieExpr = [NSRegularExpression regularExpressionWithPattern:@"aa=([^;,]+)" options:0 error:nil];
-                NSTextCheckingResult *cookieMatch = [cookieExpr firstMatchInString:authCookieHeader options:0 range:NSMakeRange(0, authCookieHeader.length)];
-                if (cookieMatch) aaCookie = [authCookieHeader substringWithRange:[cookieMatch rangeAtIndex:1]];
-            }
-            NSString *authCheckBody = authCheckData ? [[NSString alloc] initWithData:authCheckData encoding:NSUTF8StringEncoding] : nil;
-            NSString *smsMode = nil, *smsPhoneId = nil, *smsNonFTEU = nil; // i wonder what FTEU stands for? first time EU?
-            if (authCheckBody && [authCheckBody rangeOfString:@"Too Many Codes Sent" options:NSCaseInsensitiveSearch].location == NSNotFound && [authCheckBody rangeOfString:@"Verification codes cannot be sent" options:NSCaseInsensitiveSearch].location == NSNotFound) {
-                NSRegularExpression *modeExpr = [NSRegularExpression regularExpressionWithPattern:@"mode=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-                NSTextCheckingResult *modeMatch = [modeExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                if (modeMatch) smsMode = [authCheckBody substringWithRange:[modeMatch rangeAtIndex:1]];
-                NSRegularExpression *phoneIdExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.id=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-                NSTextCheckingResult *phoneIdMatch = [phoneIdExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                if (phoneIdMatch) smsPhoneId = [authCheckBody substringWithRange:[phoneIdMatch rangeAtIndex:1]];
-                NSRegularExpression *nonFTEUExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.nonFTEU=\\\"([^\\\"]+)\\\"" options:0 error:nil];
-                NSTextCheckingResult *nonFTEUMatch = [nonFTEUExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                if (nonFTEUMatch) smsNonFTEU = [authCheckBody substringWithRange:[nonFTEUMatch rangeAtIndex:1]];
-            }
-
-            NSDictionary *direct = nil;
-            NSDictionary *emailVerification = nil;
-            NSDictionary *phoneVerification = nil;
-            if (authCheckBody) {
-                NSRegularExpression *bootArgsExpr = [NSRegularExpression regularExpressionWithPattern:@"class=\"boot_args\">(.*?)</script>" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
-                NSTextCheckingResult *bootArgsMatch = [bootArgsExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                if (bootArgsMatch) {
-                    NSString *bootArgsJSON = [authCheckBody substringWithRange:[bootArgsMatch rangeAtIndex:1]];
-                    NSDictionary *bootArgs = [NSJSONSerialization JSONObjectWithData:[bootArgsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-                    direct = bootArgs[@"direct"];
-                    emailVerification = direct[@"emailVerification"];
-                    phoneVerification = direct[@"phoneNumberVerification"];
-                    if (!emailVerification && !phoneVerification && direct) NSLog(@"[GSAPort] unrecognized verification info in boot_args! direct keys: %@", [direct allKeys]);
-                }
-            }
-            if (!smsPhoneId && phoneVerification[@"trustedPhoneNumber"][@"id"]) {
-                smsPhoneId = [phoneVerification[@"trustedPhoneNumber"][@"id"] description];
-                smsMode = @"sms";
-                id nonFTEUVal = phoneVerification[@"trustedPhoneNumber"][@"nonFTEU"];
-                smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
-            }
-            if (!smsPhoneId && phoneVerification[@"phoneNumber"][@"id"]) {
-                smsPhoneId = [phoneVerification[@"phoneNumber"][@"id"] description];
-                smsMode = @"sms";
-                id nonFTEUVal = phoneVerification[@"phoneNumber"][@"nonFTEU"];
-                smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
-            }
-            // the inner part of the phoneNumber dictionary so we parse the string of whatever that is
-            if (!smsPhoneId && authCheckBody) {
-                NSRegularExpression *phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"trustedPhoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
-                NSTextCheckingResult *phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                if (!phoneBlockMatch) {
-                    phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"phoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
-                    phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
-                }
-                if (phoneBlockMatch) {
-                    NSString *phoneBlock = [authCheckBody substringWithRange:[phoneBlockMatch rangeAtIndex:1]];
-                    NSRegularExpression *idExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"id\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
-                    NSTextCheckingResult *idMatch2 = [idExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
-                    if (idMatch2) smsPhoneId = [phoneBlock substringWithRange:[idMatch2 rangeAtIndex:1]];
-                    NSRegularExpression *nonFTEUExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"nonFTEU\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
-                    NSTextCheckingResult *nonFTEUMatch2 = [nonFTEUExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
-                    if (nonFTEUMatch2) smsNonFTEU = [phoneBlock substringWithRange:[nonFTEUMatch2 rangeAtIndex:1]];
-                    if (smsPhoneId) smsMode = @"sms";
-                }
-            }
-
-            pend[@"dsid"] = dsid2fa ?: @"";
-            pend[@"idmsToken"] = idmsToken2fa ?: @"";
-
-            if (smsPhoneId && [smsMode isEqualToString:@"sms"]) {
-                NSLog(@"[GSAPort] server decided account uses sms verification, sent it");
-                NSMutableURLRequest *smsTriggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/phone/put?referrer=/auth"]];
-                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:smsTriggerReq];
-                smsTriggerReq.HTTPMethod = @"POST";
-                [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-                [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-                [smsTriggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
-                [smsTriggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
-                [smsTriggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-                [smsTriggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-                [smsTriggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
-                [smsTriggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-                if (aaCookie) [smsTriggerReq setValue:[NSString stringWithFormat:@"aa=%@", aaCookie] forHTTPHeaderField:@"Cookie"];
-                if (triggerCpd) { for (NSString *key in triggerCpd) [smsTriggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
-                smsTriggerReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"phoneNumber": @{@"id": @([smsPhoneId integerValue])}, @"mode": @"sms"} options:0 error:nil];
-                NSURLResponse *smsTriggerResponse = nil;
-                NSError *smsTriggerError = nil;
-                sendRequestFreshConnection(smsTriggerReq, &smsTriggerResponse, &smsTriggerError);
-                pend[@"method"] = @"sms";
-                pend[@"phoneId"] = smsPhoneId;
-                pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
-                pend[@"smsCookie"] = aaCookie ?: @"";
-            } else if (emailVerification[@"id"]) {
-                NSLog(@"[GSAPort] server decided account uses email verification, sent");
-                pend[@"method"] = @"email";
-                pend[@"emailId"] = emailVerification[@"id"];
-                pend[@"emailAddrId"] = emailVerification[@"emailAddress"][@"id"] ?: @1;
-                pend[@"emailSecCode"] = emailVerification[@"securityCode"] ?: @{};
-                pend[@"emailCookie"] = aaCookie ?: @"";
-            } else {
-                NSLog(@"[GSAPort] server wants to use trusted device verification, so i'm doing that now");
+            if ([au isEqualToString:@"trustedDeviceSecondaryAuth"]) {
+                NSLog(@"[GSAPort] au says trusted device, triggering without /auth");
+                pend[@"dsid"] = dsid2fa ?: @"";
+                pend[@"idmsToken"] = idmsToken2fa ?: @"";
                 NSMutableURLRequest *triggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/trusteddevice"]];
                 [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:triggerReq];
                 [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
@@ -1125,6 +1010,142 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 NSError *triggerError = nil;
                 sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
                 pend[@"method"] = @"trusted";
+            } else {
+                NSLog(@"[GSAPort] requesting /auth to check for verification method");
+                NSMutableURLRequest *authCheckReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth"]];
+                [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:authCheckReq];
+                [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+                [authCheckReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+                [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
+                [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+                [authCheckReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+                [authCheckReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+                [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+                NSURLResponse *authCheckResponse = nil;
+                NSError *authCheckError = nil;
+                NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
+                NSHTTPURLResponse *authCheckHttp = (NSHTTPURLResponse *)authCheckResponse;
+                NSString *authCookieHeader = authCheckHttp.allHeaderFields[@"Set-Cookie"];
+                NSString *aaCookie = nil;
+                if (authCookieHeader) {
+                    NSRegularExpression *cookieExpr = [NSRegularExpression regularExpressionWithPattern:@"aa=([^;,]+)" options:0 error:nil];
+                    NSTextCheckingResult *cookieMatch = [cookieExpr firstMatchInString:authCookieHeader options:0 range:NSMakeRange(0, authCookieHeader.length)];
+                    if (cookieMatch) aaCookie = [authCookieHeader substringWithRange:[cookieMatch rangeAtIndex:1]];
+                }
+                NSString *authCheckBody = authCheckData ? [[NSString alloc] initWithData:authCheckData encoding:NSUTF8StringEncoding] : nil;
+                NSString *smsMode = nil, *smsPhoneId = nil, *smsNonFTEU = nil; // i wonder what FTEU stands for? first time EU?
+                if (authCheckBody && [authCheckBody rangeOfString:@"Too Many Codes Sent" options:NSCaseInsensitiveSearch].location == NSNotFound && [authCheckBody rangeOfString:@"Verification codes cannot be sent" options:NSCaseInsensitiveSearch].location == NSNotFound) {
+                    NSRegularExpression *modeExpr = [NSRegularExpression regularExpressionWithPattern:@"mode=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                    NSTextCheckingResult *modeMatch = [modeExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    if (modeMatch) smsMode = [authCheckBody substringWithRange:[modeMatch rangeAtIndex:1]];
+                    NSRegularExpression *phoneIdExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.id=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                    NSTextCheckingResult *phoneIdMatch = [phoneIdExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    if (phoneIdMatch) smsPhoneId = [authCheckBody substringWithRange:[phoneIdMatch rangeAtIndex:1]];
+                    NSRegularExpression *nonFTEUExpr = [NSRegularExpression regularExpressionWithPattern:@"phoneNumber\\.nonFTEU=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+                    NSTextCheckingResult *nonFTEUMatch = [nonFTEUExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    if (nonFTEUMatch) smsNonFTEU = [authCheckBody substringWithRange:[nonFTEUMatch rangeAtIndex:1]];
+                }
+
+                NSDictionary *direct = nil;
+                NSDictionary *emailVerification = nil;
+                NSDictionary *phoneVerification = nil;
+                if (authCheckBody) {
+                    NSRegularExpression *bootArgsExpr = [NSRegularExpression regularExpressionWithPattern:@"class=\"boot_args\">(.*?)</script>" options:NSRegularExpressionDotMatchesLineSeparators error:nil];
+                    NSTextCheckingResult *bootArgsMatch = [bootArgsExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    if (bootArgsMatch) {
+                        NSString *bootArgsJSON = [authCheckBody substringWithRange:[bootArgsMatch rangeAtIndex:1]];
+                        NSDictionary *bootArgs = [NSJSONSerialization JSONObjectWithData:[bootArgsJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+                        direct = bootArgs[@"direct"];
+                        emailVerification = direct[@"emailVerification"];
+                        phoneVerification = direct[@"phoneNumberVerification"];
+                        if (!emailVerification && !phoneVerification && direct) NSLog(@"[GSAPort] unrecognized verification info in boot_args! direct keys: %@", [direct allKeys]);
+                    }
+                }
+                if (!smsPhoneId && phoneVerification[@"trustedPhoneNumber"][@"id"]) {
+                    smsPhoneId = [phoneVerification[@"trustedPhoneNumber"][@"id"] description];
+                    smsMode = @"sms";
+                    id nonFTEUVal = phoneVerification[@"trustedPhoneNumber"][@"nonFTEU"];
+                    smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
+                }
+                if (!smsPhoneId && phoneVerification[@"phoneNumber"][@"id"]) {
+                    smsPhoneId = [phoneVerification[@"phoneNumber"][@"id"] description];
+                    smsMode = @"sms";
+                    id nonFTEUVal = phoneVerification[@"phoneNumber"][@"nonFTEU"];
+                    smsNonFTEU = nonFTEUVal ? [nonFTEUVal description] : @"false";
+                }
+                // the inner part of the phoneNumber dictionary so we parse the string of whatever that is
+                if (!smsPhoneId && authCheckBody) {
+                    NSRegularExpression *phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"trustedPhoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
+                    NSTextCheckingResult *phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    if (!phoneBlockMatch) {
+                        phoneBlockExpr = [NSRegularExpression regularExpressionWithPattern:@"\"phoneNumber\"\\s*:\\s*\\{([^}]*)\\}" options:0 error:nil];
+                        phoneBlockMatch = [phoneBlockExpr firstMatchInString:authCheckBody options:0 range:NSMakeRange(0, authCheckBody.length)];
+                    }
+                    if (phoneBlockMatch) {
+                        NSString *phoneBlock = [authCheckBody substringWithRange:[phoneBlockMatch rangeAtIndex:1]];
+                        NSRegularExpression *idExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"id\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
+                        NSTextCheckingResult *idMatch2 = [idExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
+                        if (idMatch2) smsPhoneId = [phoneBlock substringWithRange:[idMatch2 rangeAtIndex:1]];
+                        NSRegularExpression *nonFTEUExpr2 = [NSRegularExpression regularExpressionWithPattern:@"\"nonFTEU\"\\s*:\\s*\"?([^\",}]+)\"?" options:0 error:nil];
+                        NSTextCheckingResult *nonFTEUMatch2 = [nonFTEUExpr2 firstMatchInString:phoneBlock options:0 range:NSMakeRange(0, phoneBlock.length)];
+                        if (nonFTEUMatch2) smsNonFTEU = [phoneBlock substringWithRange:[nonFTEUMatch2 rangeAtIndex:1]];
+                        if (smsPhoneId) smsMode = @"sms";
+                    }
+                }
+
+                pend[@"dsid"] = dsid2fa ?: @"";
+                pend[@"idmsToken"] = idmsToken2fa ?: @"";
+
+                if (smsPhoneId && [smsMode isEqualToString:@"sms"]) {
+                    NSLog(@"[GSAPort] /auth decided account uses sms verification, sent it");
+                    NSMutableURLRequest *smsTriggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/phone/put?referrer=/auth"]];
+                    [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:smsTriggerReq];
+                    smsTriggerReq.HTTPMethod = @"POST";
+                    [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+                    [smsTriggerReq setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+                    [smsTriggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+                    [smsTriggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                    [smsTriggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+                    [smsTriggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+                    [smsTriggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+                    [smsTriggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                    if (aaCookie) [smsTriggerReq setValue:[NSString stringWithFormat:@"aa=%@", aaCookie] forHTTPHeaderField:@"Cookie"];
+                    if (triggerCpd) { for (NSString *key in triggerCpd) [smsTriggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+                    smsTriggerReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"phoneNumber": @{@"id": @([smsPhoneId integerValue])}, @"mode": @"sms"} options:0 error:nil];
+                    NSURLResponse *smsTriggerResponse = nil;
+                    NSError *smsTriggerError = nil;
+                    sendRequestFreshConnection(smsTriggerReq, &smsTriggerResponse, &smsTriggerError);
+                    pend[@"method"] = @"sms";
+                    pend[@"phoneId"] = smsPhoneId;
+                    pend[@"nonFTEU"] = smsNonFTEU ?: @"false";
+                    pend[@"smsCookie"] = aaCookie ?: @"";
+                } else if (emailVerification[@"id"]) {
+                    NSLog(@"[GSAPort] /auth decided account uses email verification, sent");
+                    pend[@"method"] = @"email";
+                    pend[@"emailId"] = emailVerification[@"id"];
+                    pend[@"emailAddrId"] = emailVerification[@"emailAddress"][@"id"] ?: @1;
+                    pend[@"emailSecCode"] = emailVerification[@"securityCode"] ?: @{};
+                    pend[@"emailCookie"] = aaCookie ?: @"";
+                } else {
+                    NSLog(@"[GSAPort] /auth wants to use trusted device verification");
+                    NSMutableURLRequest *triggerReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/auth/verify/trusteddevice"]];
+                    [NSURLProtocol setProperty:@YES forKey:@"GSAPortHandled" inRequest:triggerReq];
+                    [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Content-Type"];
+                    [triggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
+                    [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
+                    [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
+                    [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
+                    [triggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
+                    [triggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
+                    [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                    if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
+                    NSURLResponse *triggerResponse = nil;
+                    NSError *triggerError = nil;
+                    sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
+                    pend[@"method"] = @"trusted";
+                }
             }
 
             pendingTwoFactorState = pend;
