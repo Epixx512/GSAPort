@@ -462,7 +462,15 @@ static BOOL anisetteResponseIsValid(NSDictionary *resp) {
     return [otp isKindOfClass:[NSString class]] && [(NSString *)otp length] > 0 && [mid isKindOfClass:[NSString class]] && [(NSString *)mid length] > 0;
 }
 
-// needs anisette from a server because there is no CoreADI in older versions of ios and algorithm is obfuscated
+static const char *anisetteErrorNotification = "com.podpod123.gsaport.anisette-error";
+static NSString *anisetteErrorFile = @"/var/mobile/Library/Caches/com.podpod123.gsaport.anisette-error.txt"; // cause the error can change, and you can't just send the whole thing through the notification system
+
+static void showAnisetteErrorAlert(NSString *message) {
+    [message writeToFile:anisetteErrorFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    notify_post(anisetteErrorNotification);
+}
+
+// get ani from my server
 static NSDictionary *fetchAnisetteFresh(void) {
     io_service_t platformExpert = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOPlatformExpertDevice")); // so my server can keep track of which physical device is assigned which machine identity
     CFStringRef uuidCf = (CFStringRef)IORegistryEntryCreateCFProperty(platformExpert, CFSTR(kIOPlatformUUIDKey), kCFAllocatorDefault, 0);
@@ -501,11 +509,19 @@ static NSDictionary *fetchAnisetteFresh(void) {
     NSError *anisetteError = nil;
     NSData *anisetteData = [NSURLConnection sendSynchronousRequest:anisetteReq returningResponse:&anisetteResponse error:&anisetteError];
     NSDictionary *resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
+    if ([resp isKindOfClass:[NSDictionary class]] && [resp[@"error"] isKindOfClass:[NSString class]]) {
+        showAnisetteErrorAlert([@"Anisette: " stringByAppendingString:resp[@"error"]]);
+        return nil;
+    }
     if (anisetteResponseIsValid(resp)) return resp;
     NSLog(@"[GSAPort] anisette response is bad, retrying: %@", resp);
     [NSThread sleepForTimeInterval:1.0];
     anisetteData = [NSURLConnection sendSynchronousRequest:anisetteReq returningResponse:&anisetteResponse error:&anisetteError];
     resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
+    if ([resp isKindOfClass:[NSDictionary class]] && [resp[@"error"] isKindOfClass:[NSString class]]) {
+        showAnisetteErrorAlert([@"Anisette: " stringByAppendingString:resp[@"error"]]);
+        return nil;
+    }
     if (anisetteResponseIsValid(resp)) return resp;
     else {
         NSLog(@"[GSAPort] anisette response is still not good, i give up");
@@ -816,7 +832,10 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSDictionary *initResp = initData ? [NSPropertyListSerialization propertyListWithData:initData options:0 format:NULL error:nil][@"Response"] : nil;
         NSDictionary *initStatus = initResp[@"Status"];
         long initEc = [initStatus[@"ec"] integerValue];
-        if (initEc != 0) NSLog(@"[GSAPort] gsa init error: ec=%ld, em=%@", initEc, initStatus[@"em"]);
+        if (initEc != 0) {
+            NSLog(@"[GSAPort] gsa init error: ec=%ld, em=%@", initEc, initStatus[@"em"]);
+            showAnisetteErrorAlert([NSString stringWithFormat:@"error %ld on gsa init: %@", initEc, initStatus[@"em"]]);
+        }
 
         if (!initResp || !initResp[@"sp"]) {
             srp_user_delete(usr);
@@ -891,7 +910,10 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSDictionary *completeResp = completeData ? [NSPropertyListSerialization propertyListWithData:completeData options:0 format:NULL error:nil][@"Response"] : nil;
         NSDictionary *completeStatus = completeResp[@"Status"];
         long completeEc = [completeStatus[@"ec"] integerValue];
-        if (completeEc != 0) NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
+        if (completeEc != 0) {
+            NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
+            showAnisetteErrorAlert([NSString stringWithFormat:@"error %ld on gsa complete: %@", completeEc, completeStatus[@"em"]]);
+        }
 
         if (!completeResp) {
             srp_user_delete(usr);
@@ -1570,7 +1592,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     });
     if ([processName isEqualToString:@"SpringBoard"]) {
         notify_register_check(twoFactorCodeNotification, &twoFactorCodeNotificationToken);
-        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0, verifiedToken = 0;
+        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0, verifiedToken = 0, anisetteErrorToken = 0;
         notify_register_dispatch(twoFactorPromptSMS, &smsToken, dispatch_get_main_queue(), ^(int token) {
             showVerificationCodePrompt(@"Check your SMS for a verification code and enter it here:");
         });
@@ -1606,6 +1628,10 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 activeVerifyingDelegate = nil;
             }
             [[[UIAlertView alloc] initWithTitle:@"Code validated!" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
+        });
+        notify_register_dispatch(anisetteErrorNotification, &anisetteErrorToken, dispatch_get_main_queue(), ^(int token) {
+            NSString *message = [NSString stringWithContentsOfFile:anisetteErrorFile encoding:NSUTF8StringEncoding error:nil];
+            if (message.length > 0) [[[UIAlertView alloc] initWithTitle:@"GSAPort Error" message:message delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
     }
 }
