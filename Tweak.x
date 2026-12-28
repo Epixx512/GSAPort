@@ -481,7 +481,6 @@ static NSString *anisetteErrorStringForCode(NSInteger code) {
         case 10004: return @"gsa (complete) has reported that your apple account has been locked for security reasons";
         case 10005: return @"gsa (complete) thinks there is an environment mismatch. you should never see this error. if you do, something is going wrong. maybe try updating GSAPort?";
         case 10006: return @"general gsa complete error. check console logs for more details!";
-        case 10007: return @"gsa says the password is not correct!";
 
         default: return nil;
     }
@@ -951,8 +950,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
             if (completeEc == -20209) showAnisetteErrorAlert(10004);
             else if (completeEc == -29004) showAnisetteErrorAlert(10005);
-            else if (completeEc == -22406) showAnisetteErrorAlert(10007);
-            else showAnisetteErrorAlert(10006);
+            else if (completeEc != -22406) showAnisetteErrorAlert(10006);
         }
 
         if (!completeResp) {
