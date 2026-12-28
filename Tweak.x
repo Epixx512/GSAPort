@@ -315,7 +315,7 @@ static BOOL twoFactorVerificationCancelled = NO;
 static const char *twoFactorIncorrectCodeAckNotification = "com.podpod123.gsaport.twofactor-incorrect-code-ack";
 static const char *twoFactorVerifyingCancelNotification = "com.podpod123.gsaport.twofactor-verifying-cancel";
 static const char *twoFactorVerifiedNotification = "com.podpod123.gsaport.twofactor-verified";
-static int twoFactorCodeNotificationToken = 0, persistentCodeToken = 0, persistentCancelToken = 0, persistentVerifyCancelToken = 0;
+static int twoFactorCodeNotificationToken = 0, persistentCodeToken = 0, persistentCancelToken = 0, persistentVerifyCancelToken = 0, anisetteErrorToken = 0;
 
 @interface GSAPortTwoFactorPrompt : NSObject <UIAlertViewDelegate>
 @end
@@ -463,10 +463,41 @@ static BOOL anisetteResponseIsValid(NSDictionary *resp) {
 }
 
 static const char *anisetteErrorNotification = "com.podpod123.gsaport.anisette-error";
-static NSString *anisetteErrorFile = @"/private/tmp/com.podpod123.gsaport.anisette-error.txt"; // cause the error can change, and you can't just send the whole thing through the notification system
 
-static void showAnisetteErrorAlert(NSString *message) {
-    [message writeToFile:anisetteErrorFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+static NSString *anisetteErrorStringForCode(NSInteger code) {
+    switch (code) {
+        // errors from my anisette server
+        case 1: return @"general anisette service error";
+        case 2: return @"anisette service rejected the token. please ensure that you got GSAPort from a legitimate source and updated!";
+        case 3: return @"anisette request key is malformed, server doesn't like it. this should never be the case; please make sure your copy of GSAPort is legit and up-to-date.";
+        case 4: return @"anisette key expired, please check your device's date and time";
+        case 5: return @"anisette signature failed verification. GSAPort may be outdated, or not from a trustworthy source.";
+        case 6: return @"anisette server environment mismatch checks after max attempts, please try again. gsa has not been requested from your device yet, so your account will not get locked if you keep trying.";
+
+        // errors from gsa. these do not match the actual error codes. i am starting from 10001 to leave room for my custom error codes.
+        case 10001: return @"gsa (init) has reported that your apple account has been locked for security reasons";
+        case 10002: return @"gsa (init) thinks there is an environment mismatch. you should never see this error. if you do, something is going wrong. maybe try updating GSAPort?";
+        case 10003: return @"general gsa init error. check console logs for more details!";
+        case 10004: return @"gsa (complete) has reported that your apple account has been locked for security reasons";
+        case 10005: return @"gsa (complete) thinks there is an environment mismatch. you should never see this error. if you do, something is going wrong. maybe try updating GSAPort?";
+        case 10006: return @"general gsa complete error. check console logs for more details!";
+
+        default: return nil;
+    }
+}
+
+static BOOL anisetteParseErrorCode(NSData *data, NSInteger *outCode) {
+    if (!data) return NO;
+    NSString *trimmed = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![trimmed hasPrefix:@"-"]) return NO;
+    NSCharacterSet *notDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    if ([[trimmed substringFromIndex:1] rangeOfCharacterFromSet:notDigits].location != NSNotFound) return NO;
+    if (outCode) *outCode = [trimmed integerValue];
+    return YES;
+}
+
+static void showAnisetteErrorAlert(NSInteger code) {
+    notify_set_state(anisetteErrorToken, (uint64_t)code);
     notify_post(anisetteErrorNotification);
 }
 
@@ -508,20 +539,21 @@ static NSDictionary *fetchAnisetteFresh(void) {
     NSURLResponse *anisetteResponse = nil;
     NSError *anisetteError = nil;
     NSData *anisetteData = [NSURLConnection sendSynchronousRequest:anisetteReq returningResponse:&anisetteResponse error:&anisetteError];
-    NSDictionary *resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
-    if ([resp isKindOfClass:[NSDictionary class]] && [resp[@"error"] isKindOfClass:[NSString class]]) {
-        showAnisetteErrorAlert([@"Anisette: " stringByAppendingString:resp[@"error"]]);
+    NSInteger errorCode = 0;
+    if (anisetteParseErrorCode(anisetteData, &errorCode)) {
+        showAnisetteErrorAlert((errorCode >= -6 && errorCode <= -1) ? -errorCode : 1);
         return nil;
     }
+    NSDictionary *resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
     if (anisetteResponseIsValid(resp)) return resp;
     NSLog(@"[GSAPort] anisette response is bad, retrying: %@", resp);
     [NSThread sleepForTimeInterval:1.0];
     anisetteData = [NSURLConnection sendSynchronousRequest:anisetteReq returningResponse:&anisetteResponse error:&anisetteError];
-    resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
-    if ([resp isKindOfClass:[NSDictionary class]] && [resp[@"error"] isKindOfClass:[NSString class]]) {
-        showAnisetteErrorAlert([@"Anisette: " stringByAppendingString:resp[@"error"]]);
+    if (anisetteParseErrorCode(anisetteData, &errorCode)) {
+        showAnisetteErrorAlert((errorCode >= -6 && errorCode <= -1) ? -errorCode : 1);
         return nil;
     }
+    resp = (anisetteData && !anisetteError) ? [NSJSONSerialization JSONObjectWithData:anisetteData options:0 error:nil] : nil;
     if (anisetteResponseIsValid(resp)) return resp;
     else {
         NSLog(@"[GSAPort] anisette response is still not good, i give up");
@@ -740,6 +772,8 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     }
 
     NSLog(@"[GSAPort] read user/pass");
+
+    // some really old poorly made code that checks for a stale username or something. i don't exactly remember what this is for. keeping it in so nothing breaks.
     if (isFMIPInit && username.length > 0 && [username rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound) {
         NSOperationQueue *cachedQueue = [[NSOperationQueue alloc] init];
         [cachedQueue addOperationWithBlock:^{
@@ -834,7 +868,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         long initEc = [initStatus[@"ec"] integerValue];
         if (initEc != 0) {
             NSLog(@"[GSAPort] gsa init error: ec=%ld, em=%@", initEc, initStatus[@"em"]);
-            showAnisetteErrorAlert([NSString stringWithFormat:@"error %ld on gsa init: %@", initEc, initStatus[@"em"]]);
+            if (initEc == -20209) showAnisetteErrorAlert(10001);
+            else if (initEc == -29004) showAnisetteErrorAlert(10002);
+            else showAnisetteErrorAlert(10003);
         }
 
         if (!initResp || !initResp[@"sp"]) {
@@ -912,7 +948,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         long completeEc = [completeStatus[@"ec"] integerValue];
         if (completeEc != 0) {
             NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
-            showAnisetteErrorAlert([NSString stringWithFormat:@"error %ld on gsa complete: %@", completeEc, completeStatus[@"em"]]);
+            if (completeEc == -20209) showAnisetteErrorAlert(10004);
+            else if (completeEc == -29004) showAnisetteErrorAlert(10005);
+            else showAnisetteErrorAlert(10006);
         }
 
         if (!completeResp) {
@@ -1590,9 +1628,10 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
     notify_register_dispatch(twoFactorVerifyingCancelNotification, &persistentVerifyCancelToken, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^(int token) {
         twoFactorVerificationCancelled = YES;
     });
+    notify_register_check(anisetteErrorNotification, &anisetteErrorToken);
     if ([processName isEqualToString:@"SpringBoard"]) {
         notify_register_check(twoFactorCodeNotification, &twoFactorCodeNotificationToken);
-        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0, verifiedToken = 0, anisetteErrorToken = 0;
+        static int smsToken = 0, emailToken = 0, trustedToken = 0, dismissToken = 0, incorrectCodeToken = 0, verifiedToken = 0;
         notify_register_dispatch(twoFactorPromptSMS, &smsToken, dispatch_get_main_queue(), ^(int token) {
             showVerificationCodePrompt(@"Check your SMS for a verification code and enter it here:");
         });
@@ -1630,8 +1669,9 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             [[[UIAlertView alloc] initWithTitle:@"Code validated!" message:nil delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
         notify_register_dispatch(anisetteErrorNotification, &anisetteErrorToken, dispatch_get_main_queue(), ^(int token) {
-            NSString *message = [NSString stringWithContentsOfFile:anisetteErrorFile encoding:NSUTF8StringEncoding error:nil];
-            [[NSFileManager defaultManager] removeItemAtPath:anisetteErrorFile error:nil];
+            uint64_t state = 0;
+            notify_get_state(token, &state);
+            NSString *message = anisetteErrorStringForCode((NSInteger)state);
             if (message.length > 0) [[[UIAlertView alloc] initWithTitle:@"GSAPort Error" message:message delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
     }
