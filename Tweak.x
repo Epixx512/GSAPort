@@ -463,7 +463,7 @@ static BOOL anisetteResponseIsValid(NSDictionary *resp) {
 }
 
 static const char *anisetteErrorNotification = "com.podpod123.gsaport.anisette-error";
-static NSString *anisetteErrorFile = @"/var/mobile/Library/Caches/com.podpod123.gsaport.anisette-error.txt"; // cause the error can change, and you can't just send the whole thing through the notification system
+static NSString *anisetteErrorFile = @"/private/tmp/com.podpod123.gsaport.anisette-error.txt"; // cause the error can change, and you can't just send the whole thing through the notification system
 
 static void showAnisetteErrorAlert(NSString *message) {
     [message writeToFile:anisetteErrorFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
