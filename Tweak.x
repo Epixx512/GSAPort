@@ -1631,6 +1631,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         });
         notify_register_dispatch(anisetteErrorNotification, &anisetteErrorToken, dispatch_get_main_queue(), ^(int token) {
             NSString *message = [NSString stringWithContentsOfFile:anisetteErrorFile encoding:NSUTF8StringEncoding error:nil];
+            [[NSFileManager defaultManager] removeItemAtPath:anisetteErrorFile error:nil];
             if (message.length > 0) [[[UIAlertView alloc] initWithTitle:@"GSAPort Error" message:message delegate:nil cancelButtonTitle:@"OK" otherButtonTitles:nil] show];
         });
     }
