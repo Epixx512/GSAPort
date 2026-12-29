@@ -839,7 +839,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         srp_user_start_authentication(usr, &bytesA, &lenA);
         NSData *aData = [NSData dataWithBytes:bytesA length:lenA];
 
-        NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init", @"capp": @"Xcode"}];
+        NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init"}];
         NSMutableDictionary *cpdForBody = [cpd mutableCopy];
         [cpdForBody removeObjectForKey:@"User-Agent"];
         initInner[@"cpd"] = cpdForBody;
@@ -917,7 +917,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         }
         NSData *mData = [NSData dataWithBytes:bytesM length:lenM];
 
-        NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete", @"capp": @"Xcode"}];
+        NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete"}];
         NSMutableDictionary *cpdCompleteForBody = [cpd mutableCopy];
         [cpdCompleteForBody removeObjectForKey:@"User-Agent"];
         completeInner[@"cpd"] = cpdCompleteForBody;
