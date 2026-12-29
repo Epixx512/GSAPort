@@ -476,11 +476,13 @@ static NSString *anisetteErrorStringForCode(NSInteger code) {
 
         // errors from gsa. these do not match the actual error codes. i am starting from 10001 to leave room for my custom error codes.
         case 10001: return @"gsa (init) has reported that your apple account has been locked for security reasons";
-        case 10002: return @"gsa (init) thinks there is an environment mismatch. you should never see this error. if you do, something is going wrong. maybe try updating GSAPort?";
-        case 10003: return @"general gsa init error. check console logs for more details!";
+        case 10002: return @"gsa (init) thinks there is an environment mismatch. please retry the request a couple times. if the issue continues, please contact me (Pod)!";
+        case 10003: return @"unknown gsa init error! check console logs for more details!";
         case 10004: return @"gsa (complete) has reported that your apple account has been locked for security reasons";
-        case 10005: return @"gsa (complete) thinks there is an environment mismatch. you should never see this error. if you do, something is going wrong. maybe try updating GSAPort?";
-        case 10006: return @"general gsa complete error. check console logs for more details!";
+        case 10005: return @"gsa (complete) thinks there is an environment mismatch. this is extremely rare on the complete stage. if the issue continues, please contact me (Pod)!";
+        case 10006: return @"unknown gsa complete error! check console logs for more details!";
+        case 10007: return @"gsa (init) reported error 20970, so the request is probably lacking some required data. please check that GSAPort is on the latest version. contact me (Pod) if the issue continues!";
+        case 10008: return @"gsa (complete) reported error 20970, so the request is probably lacking some required data. this is very rare on the complete stage. contact me (Pod) if the issue continues!";
 
         default: return nil;
     }
@@ -870,6 +872,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             NSLog(@"[GSAPort] gsa init error: ec=%ld, em=%@", initEc, initStatus[@"em"]);
             if (initEc == -20209) showAnisetteErrorAlert(10001);
             else if (initEc == -29004) showAnisetteErrorAlert(10002);
+            else if (initEc == -20970) showAnisetteErrorAlert(10007);
             else showAnisetteErrorAlert(10003);
         }
 
@@ -950,6 +953,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
             NSLog(@"[GSAPort] gsa complete error: ec=%ld, em=%@", completeEc, completeStatus[@"em"]);
             if (completeEc == -20209) showAnisetteErrorAlert(10004);
             else if (completeEc == -29004) showAnisetteErrorAlert(10005);
+            else if (completeEc == -20970) showAnisetteErrorAlert(10008);
             else if (completeEc != -22406) showAnisetteErrorAlert(10006);
         }
 
