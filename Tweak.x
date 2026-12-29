@@ -977,6 +977,15 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [self.client URLProtocolDidFinishLoading:self];
                 return;
             }
+            if (isLoginDelegates) {
+                NSString *loginDelegatesFailXML = @"<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>status-message</key><string>We can not process your request, please try again later.</string><key>status</key><integer>1</integer></dict></plist>"; // somehow loginDelegates detects if you're entering plain credentials vs a PET, even if the PET is invalid. anyways, seems like status is the more important one here. this is the response when you modify a few characters of the PET to invalidate it.
+                NSData *loginDelegatesFailData = [loginDelegatesFailXML dataUsingEncoding:NSUTF8StringEncoding];
+                NSHTTPURLResponse *loginDelegatesFailResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/xml; charset=UTF-8"}];
+                [self.client URLProtocol:self didReceiveResponse:loginDelegatesFailResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocol:self didLoadData:loginDelegatesFailData];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
             NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
@@ -993,12 +1002,20 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [self.client URLProtocolDidFinishLoading:self];
                 return;
             }
+            if (isLoginDelegates) {
+                NSString *loginDelegatesFailXML = @"<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>status-message</key><string>We can not process your request, please try again later.</string><key>status</key><integer>1</integer></dict></plist>"; // somehow loginDelegates detects if you're entering plain credentials vs a PET, even if the PET is invalid. anyways, seems like status is the more important one here. this is the response when you modify a few characters of the PET to invalidate it.
+                NSData *loginDelegatesFailData = [loginDelegatesFailXML dataUsingEncoding:NSUTF8StringEncoding];
+                NSHTTPURLResponse *loginDelegatesFailResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": @"application/xml; charset=UTF-8"}];
+                [self.client URLProtocol:self didReceiveResponse:loginDelegatesFailResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                [self.client URLProtocol:self didLoadData:loginDelegatesFailData];
+                [self.client URLProtocolDidFinishLoading:self];
+                return;
+            }
             NSHTTPURLResponse *failResponse = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:401 HTTPVersion:@"HTTP/1.1" headerFields:@{}];
             [self.client URLProtocol:self didReceiveResponse:failResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
             [self.client URLProtocolDidFinishLoading:self];
             return;
         }
-
         NSData *sessionKey = [NSData dataWithBytes:srp_user_get_session_key(usr) length:CC_SHA256_DIGEST_LENGTH];
         srp_user_delete(usr);
 
