@@ -584,10 +584,7 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
     [submitReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
     [submitReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
     [submitReq setValue:identityToken forHTTPHeaderField:@"X-Apple-Identity-Token"];
-    [submitReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-    [submitReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
     [submitReq setValue:submitCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-    if (submitCpd) { for (NSString *key in submitCpd) [submitReq setValue:submitCpd[key] forHTTPHeaderField:key]; }
     if (isSMS) {
         submitReq.HTTPMethod = @"POST";
         [submitReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -842,6 +839,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSMutableDictionary *initInner = [NSMutableDictionary dictionaryWithDictionary:@{@"A2k": aData, @"ps": @[@"s2k", @"s2k_fo"], @"u": username, @"o": @"init"}];
         NSMutableDictionary *cpdForBody = [cpd mutableCopy];
         [cpdForBody removeObjectForKey:@"User-Agent"];
+        [cpdForBody removeObjectForKey:@"X-MMe-Client-Info"];
         initInner[@"cpd"] = cpdForBody;
         NSData *initPlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": initInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
         NSMutableURLRequest *initReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://gsa.apple.com/grandslam/GsService2"]];
@@ -852,9 +850,6 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         [initReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
         [initReq setValue:cpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
         [initReq setValue:cpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-        [initReq setValue:cpd[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
-        [initReq setValue:cpd[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
-        if (cpd) { for (NSString *key in cpd) [initReq setValue:cpd[key] forHTTPHeaderField:key]; }
         NSLog(@"[GSAPort] making gsa init request");
         NSURLResponse *initResponse = nil;
         NSError *initError = nil;
@@ -920,6 +915,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         NSMutableDictionary *completeInner = [NSMutableDictionary dictionaryWithDictionary:@{@"c": continuation, @"M1": mData, @"u": username, @"o": @"complete"}];
         NSMutableDictionary *cpdCompleteForBody = [cpd mutableCopy];
         [cpdCompleteForBody removeObjectForKey:@"User-Agent"];
+        [cpdCompleteForBody removeObjectForKey:@"X-MMe-Client-Info"];
         completeInner[@"cpd"] = cpdCompleteForBody;
         NSData *completePlistData = [NSPropertyListSerialization dataWithPropertyList:@{@"Header": @{@"Version": @"1.0.1"}, @"Request": completeInner} format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
         NSDictionary *cpdComplete = cpd;
@@ -933,9 +929,6 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
         [completeReq setValue:@"*/*" forHTTPHeaderField:@"Accept"];
         [completeReq setValue:cpdComplete[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
         [completeReq setValue:cpdComplete[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-        [completeReq setValue:cpdComplete[@"X-Apple-I-MD-M"] forHTTPHeaderField:@"X-Apple-I-MD-M"];
-        [completeReq setValue:cpdComplete[@"X-Mme-Device-Id"] forHTTPHeaderField:@"X-Mme-Device-Id"];
-        if (cpdComplete) { for (NSString *key in cpdComplete) [completeReq setValue:cpdComplete[key] forHTTPHeaderField:key]; }
         NSLog(@"[GSAPort] making gsa complete request");
         NSURLResponse *completeResponse = nil;
         NSError *completeError = nil;
@@ -1083,10 +1076,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
                 [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                 [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-                [triggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-                [triggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
                 [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-                if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                 NSURLResponse *triggerResponse = nil;
                 NSError *triggerError = nil;
                 sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
@@ -1100,10 +1090,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [authCheckReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
                 [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                 [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-                [authCheckReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-                [authCheckReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
                 [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-                if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                 NSURLResponse *authCheckResponse = nil;
                 NSError *authCheckError = nil;
                 NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
@@ -1189,11 +1176,8 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                     [smsTriggerReq setValue:triggerCpd[@"User-Agent"] forHTTPHeaderField:@"User-Agent"];
                     [smsTriggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                     [smsTriggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-                    [smsTriggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-                    [smsTriggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
                     [smsTriggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
                     if (aaCookie) [smsTriggerReq setValue:[NSString stringWithFormat:@"aa=%@", aaCookie] forHTTPHeaderField:@"Cookie"];
-                    if (triggerCpd) { for (NSString *key in triggerCpd) [smsTriggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                     smsTriggerReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"phoneNumber": @{@"id": @([smsPhoneId integerValue])}, @"mode": @"sms"} options:0 error:nil];
                     NSURLResponse *smsTriggerResponse = nil;
                     NSError *smsTriggerError = nil;
@@ -1218,10 +1202,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                     [triggerReq setValue:@"text/x-xml-plist" forHTTPHeaderField:@"Accept"];
                     [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                     [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
-                    [triggerReq setValue:@"com.apple.gs.xcode.auth" forHTTPHeaderField:@"X-Apple-App-Info"];
-                    [triggerReq setValue:@"11.2 (11B41)" forHTTPHeaderField:@"X-Xcode-Version"];
                     [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
-                    if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                     NSURLResponse *triggerResponse = nil;
                     NSError *triggerError = nil;
                     sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
