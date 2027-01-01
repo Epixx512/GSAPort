@@ -585,6 +585,7 @@ static BOOL trySubmitTwoFactorCode(NSDictionary *pendState, NSString *code) {
     [submitReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
     [submitReq setValue:identityToken forHTTPHeaderField:@"X-Apple-Identity-Token"];
     [submitReq setValue:submitCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+    if (submitCpd) { for (NSString *key in submitCpd) [submitReq setValue:submitCpd[key] forHTTPHeaderField:key]; }
     if (isSMS) {
         submitReq.HTTPMethod = @"POST";
         [submitReq setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
@@ -1077,6 +1078,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                 [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
                 [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                 NSURLResponse *triggerResponse = nil;
                 NSError *triggerError = nil;
                 sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
@@ -1091,6 +1093,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                 [authCheckReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                 [authCheckReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
                 [authCheckReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                if (triggerCpd) { for (NSString *key in triggerCpd) [authCheckReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                 NSURLResponse *authCheckResponse = nil;
                 NSError *authCheckError = nil;
                 NSData *authCheckData = sendRequestFreshConnection(authCheckReq, &authCheckResponse, &authCheckError);
@@ -1177,6 +1180,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                     [smsTriggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                     [smsTriggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
                     [smsTriggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                    if (triggerCpd) { for (NSString *key in triggerCpd) [smsTriggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                     if (aaCookie) [smsTriggerReq setValue:[NSString stringWithFormat:@"aa=%@", aaCookie] forHTTPHeaderField:@"Cookie"];
                     smsTriggerReq.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"phoneNumber": @{@"id": @([smsPhoneId integerValue])}, @"mode": @"sms"} options:0 error:nil];
                     NSURLResponse *smsTriggerResponse = nil;
@@ -1203,6 +1207,7 @@ static NSMutableURLRequest *buildForwardedRequest(NSURL *url, NSString *method, 
                     [triggerReq setValue:@"en-us" forHTTPHeaderField:@"Accept-Language"];
                     [triggerReq setValue:identityToken2fa forHTTPHeaderField:@"X-Apple-Identity-Token"];
                     [triggerReq setValue:triggerCpd[@"X-MMe-Client-Info"] forHTTPHeaderField:@"X-MMe-Client-Info"];
+                    if (triggerCpd) { for (NSString *key in triggerCpd) [triggerReq setValue:triggerCpd[key] forHTTPHeaderField:key]; }
                     NSURLResponse *triggerResponse = nil;
                     NSError *triggerError = nil;
                     sendRequestFreshConnection(triggerReq, &triggerResponse, &triggerError);
